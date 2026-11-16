@@ -224,4 +224,5 @@ scheduler.db
 .pids
 logs/
 
-
+CLAUDE.md
+*.docx

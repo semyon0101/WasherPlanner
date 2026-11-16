@@ -1,117 +1,165 @@
-### it will be, may be soon, may not:
+# WasherPlanner
+
+Backend для бронирования стиральных машин в общежитиях. Клиент — Telegram-бот, который ходит в REST API от имени пользователя. Стек: FastAPI, SQLAlchemy (синхронный), PostgreSQL.
+
+## Что нужно сделать
+
+- [ ] **1. Фундамент**
+  - [ ] дописать зависимости в `requirements.txt`: `sqlalchemy`, `psycopg[binary]`, `pydantic-settings`, `pyjwt`, `uvicorn`
+  - [ ] в `core/config.py` сменить драйвер `asyncpg` на `psycopg`
+  - [ ] PostgreSQL в `docker-compose.yaml`
+  - [ ] `Dockerfile` для backend и второй сервис в `docker-compose.yaml` (можно в конце, когда приложение уже работает локально)
+  - [ ] `.env` из `.env.example`
+  - [ ] удалить `modules/dormitories/`, модель `Dormitory` перенести в `infrastructure`
+  - [ ] `main.py`: подключить роутеры под `/api/v1`, вызвать `Base.metadata.create_all`
+- [ ] **2. Модели** всех восьми таблиц
+  - [x] `User`, `Admin`, `DormitoryAdmin` (остались правки)
+  - [ ] `Dormitory`, `Floor`, `Washer`
+  - [ ] `Booking`
+  - [ ] `Issue`
+- [ ] **3. Пользователи и вход**: `users/dependencies.py`, модуль `auth`, модуль `users`
+- [ ] **4. Общежития, этажи, машины** — только чтение
+- [ ] **5. Брони** — создание с проверками, список с фильтрами, отмена
+- [ ] **6. Жалобы**
+
+Не входит в MVP, будет позже: создание и изменение общежитий, этажей, машин и назначение админов через API; заметка и контакт в брони; репутация; журнал действий; фото к жалобам; Alembic и pytest.
+
+## Структура
 
 ```
-WasherPlanner/
-├── Dockerfile
-├── docker-compose.yml
-├── pyproject.toml
-├── requirements.txt
-├── .env.example
-└── backend/
-    ├── main.py                  # Application entry point, middleware, routers
-    │
-    ├── core/
-    │   ├── config.py            # Pydantic BaseSettings
-    │   ├── database.py          # SQLAlchemy async engine, sessionmaker, Base
-    │   ├── exceptions.py        # Exception handlers and HTTP classes
-    │   └── security.py          # PyJWT encode/decode logic
-    │
-    ├── common/
-    │   └── pagination.py        # Generic PageParams & PageResponse
-    │
-    └── modules/
-        ├── auth/
-        │   ├── router.py        # POST /auth/telegram
-        │   ├── schemas.py       # BotAuthRequest, TokenResponse
-        │   └── service.py       # User lookup/creation and JWT issuance
-        │
-        ├── users/
-        │   ├── models.py        # User, Admin, DormitoryAdmin models
-        │   ├── repository.py    # Database queries for users and role profiles
-        │   ├── router.py        # /users endpoints
-        │   └── schemas.py       # UserResponse, FloorUpdate
-        │
-        ├── infrastructure/
-        │   ├── models.py        # Dormitory, Floor, Washer models
-        │   ├── repository.py    # Queries for dormitories, floors, washers
-        │   ├── router.py        # /dormitories, /floors, /washers
-        │   └── schemas.py       # Infrastructure schemas
-        │
-        ├── bookings/
-        │   ├── models.py        # Booking model & BookingStatus Enum
-        │   ├── repository.py    # Locking queries (SELECT FOR UPDATE)
-        │   ├── router.py        # /bookings endpoints
-        │   ├── schemas.py       # BookingCreate, BookingPublicSlot, BookingAdminView
-        │   └── service.py       # Overlap verification and business rules
-        │
-        └── issues/              # Жалобы, неисправности и обращения
-            ├── models.py        # Issue model & IssueStatus / IssueTargetType Enums
-            ├── repository.py    # Filtered queries for reports
-            ├── router.py        # POST /issues, GET /issues, PATCH /issues/{id}/status
-            ├── schemas.py       # IssueCreate, IssueResponse, IssueStatusUpdate
-            └── service.py       # Access checks and status mutations
+backend/
+├── main.py                 # приложение, подключение роутеров, создание таблиц
+├── core/                   # без чего приложение не запустится
+│   ├── config.py           # настройки из .env
+│   ├── database.py         # движок, сессия, Base, get_db
+│   ├── security.py         # JWT, проверка секрета бота
+│   └── exceptions.py       # HTTP-исключения
+├── common/                 # полезное, но не критичное
+│   └── pagination.py       # параметры страницы, обёртка ответа
+└── modules/
+    ├── __init__.py         # импорт всех models.py
+    ├── infrastructure/     # models, repository, schemas, router
+    ├── users/              # models, repository, schemas, router, dependencies
+    ├── auth/               # schemas, router, service
+    ├── bookings/           # models, repository, schemas, router, service
+    └── issues/             # models, repository, schemas, router, service
 ```
 
----
+### Слои внутри модуля
 
-### Метод URL Назначение Доступ Request / Query
+| Файл            | Отвечает за                                                   |
+| --------------- | ------------------------------------------------------------- |
+| `router.py`     | адреса, аргументы, коды ответов                               |
+| `service.py`    | бизнес-правила и `commit` (есть только там, где есть правила) |
+| `repository.py` | запросы к базе, только `flush`                                |
+| `models.py`     | таблицы                                                       |
+| `schemas.py`    | вид JSON на входе и выходе                                    |
+
+### Зависимости между модулями
+
+| Модуль           | Зависит от                                              |
+| ---------------- | ------------------------------------------------------- |
+| `infrastructure` | `core`                                                  |
+| `users`          | `core`, `infrastructure`                                |
+| `auth`           | `core`, `users`                                         |
+| `bookings`       | `core`, `common`, `users`, `infrastructure`             |
+| `issues`         | `core`, `common`, `users`, `infrastructure`, `bookings` |
+
+## Таблицы
+
+| Таблица            | Поля                                                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `users`            | id, telegram_id (уникальный), floor_id (может быть пустым), created_at                                                 |
+| `admins`           | id, user_id (уникальный), created_at                                                                                   |
+| `dormitory_admins` | id, user_id, dormitory_id, created_at; пара (user_id, dormitory_id) уникальна                                          |
+| `dormitories`      | id, name, address, timezone                                                                                            |
+| `floors`           | id, number, dormitory_id; пара (dormitory_id, number) уникальна                                                        |
+| `washers`          | id, name, description, floor_id, is_available, is_running, running_updated_at                                          |
+| `bookings`         | id, washer_id, user_id, start_time, end_time, status: ACTIVE / CANCELLED, created_at, cancelled_at                     |
+| `issues`           | id, reporter_id, target_type: WASHER / BOOKING / USER, target_id, text, status: OPEN / RESOLVED / REJECTED, created_at |
+
+Время хранится в UTC. Общежитие пользователя определяется через `user.floor_id -> floor.dormitory_id`. Статус «завершена» у брони не хранится, а вычисляется: конец брони уже прошёл.
+
+У машины два независимых признака. `is_available` хранится в таблице: машину можно бронировать (админ выключает его при поломке). `is_running` тоже хранится: машина работает прямо сейчас. Его будет выставлять датчик на машине, вместе с временем последнего обновления `running_updated_at`; до появления датчика поле остаётся `false`. На возможность бронирования `is_running` не влияет.
+
+## API
+
+Общий префикс — `/api/v1`. «JWT» означает заголовок `Authorization: Bearer <токен>`; такой эндпоинт доступен любому вошедшему пользователю, если не указано иное. Без токена доступен только вход.
+
+### Вход
+
+| Эндпоинт              | Аргументы           | Доступ                       | Ответ                                                       |
+| --------------------- | ------------------- | ---------------------------- | ----------------------------------------------------------- |
+| `POST /auth/telegram` | тело: `telegram_id` | заголовок `X-Bot-Api-Secret` | токен и `user_id`; пользователь создаётся, если его не было |
+
+### Пользователи
+
+| Эндпоинт                | Аргументы        | Доступ | Ответ                                      |
+| ----------------------- | ---------------- | ------ | ------------------------------------------ |
+| `GET /users/me`         | —                | JWT    | свой профиль с `telegram_id`               |
+| `PATCH /users/me/floor` | тело: `floor_id` | JWT    | свой профиль                               |
+| `GET /users/{user_id}`  | путь: `user_id`  | JWT    | профиль без `telegram_id` (админу — с ним) |
+
+### Общежития, этажи, машины
+
+| Эндпоинт                          | Аргументы            | Доступ | Ответ               |
+| --------------------------------- | -------------------- | ------ | ------------------- |
+| `GET /dormitories`                | —                    | JWT    | список общежитий    |
+| `GET /dormitories/{dormitory_id}` | путь: `dormitory_id` | JWT    | общежитие с этажами |
+| `GET /floors/{floor_id}`          | путь: `floor_id`     | JWT    | этаж с машинами     |
+| `GET /washers/{washer_id}`        | путь: `washer_id`    | JWT    | машина: доступна ли, работает ли сейчас |
+
+### Брони
+
+| Эндпоинт                        | Аргументы                                                                                | Доступ                  | Ответ                                   |
+| ------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------- | --------------------------------------- |
+| `GET /bookings`                 | запрос, все необязательные: `user_id`, `washer_id`, `date`, `hours`, `page`, `page_size` | JWT                     | страница броней                         |
+| `POST /bookings`                | тело: `washer_id`, `start_time`, `end_time`                                              | JWT                     | созданная бронь; 409, если время занято |
+| `GET /bookings/{booking_id}`    | путь: `booking_id`                                                                       | JWT                     | бронь                                   |
+| `DELETE /bookings/{booking_id}` | путь: `booking_id`                                                                       | JWT, владелец или админ | бронь отменена                          |
+
+Фильтры `GET /bookings`:
+
+- `user_id` — брони одного пользователя (свои — со своим id);
+- `washer_id` + `date` — расписание машины на день по часовому поясу общежития;
+- `hours` — только неотменённые брони, которые ещё не закончились и начинаются не позже чем через `hours` часов (для напоминаний бота).
+
+В ответе у брони видны время и `user_id` владельца.
+
+### Жалобы
+
+| Эндпоинт                          | Аргументы                                              | Доступ     | Ответ            |
+| --------------------------------- | ------------------------------------------------------ | ---------- | ---------------- |
+| `POST /issues`                    | тело: `target_type`, `target_id`, `text`               | JWT        | созданная жалоба |
+| `GET /issues`                     | запрос: `status` (необязательный), `page`, `page_size` | JWT, админ | страница жалоб   |
+| `PATCH /issues/{issue_id}/status` | путь: `issue_id`; тело: `status`                       | JWT, админ | жалоба           |
+
+Админ общежития видит жалобы только своего общежития.
+
+## Правила бронирования
+
+- Бронь задаётся двумя точками: начало и конец, с точностью до минуты.
+- Конец позже начала; длительность от 30 минут до 3 часов.
+- Нельзя бронировать в прошлом и дальше 14 дней вперёд.
+- Не более 3 будущих броней у одного пользователя.
+- Бронировать можно только доступную машину (`is_available`).
+- Брони одной машины не пересекаются; проверка идёт в транзакции с блокировкой строки машины.
+- Отменить можно будущую или идущую бронь.
+
+## Запуск
+
+Заработает после шага 1. В итоге одна команда поднимает и базу, и backend:
 
 ```
-POST /api/v1/auth/telegram Авторизация/регистрация бота Header: X-Bot-Api-Secret Body: {"telegram_id": int}
-GET /api/v1/users/me Данные текущего профиля Bearer <JWT> —
-PATCH /api/v1/users/me/floor Изменить этаж Bearer <JWT> Body: {"floor_id": int}
-GET /api/v1/users/me/bookings Мои бронирования Bearer <JWT> Query: ?page=1&page_size=10
-GET /api/v1/users/{user_id} Профиль пользователя Admin, DormAdmin —
-GET /api/v1/users/{user_id}/bookings Брони конкретного пользователя Admin, DormAdmin Query: ?page=1&page_size=10
-GET /api/v1/dormitories Список общежитий Публичный / Bearer —
-GET /api/v1/dormitories/{id} Инфо об общежитии и этажах Публичный / Bearer —
-GET /api/v1/floors/{id} Инфо об этаже и машинах Публичный / Bearer —
-GET /api/v1/washers/{id} Инфо о машине Публичный / Bearer —
-GET /api/v1/washers/{id}/bookings Расписание машины на дату Bearer <JWT> Query: ?date=YYYY-MM-DD
-POST /api/v1/bookings Создать бронь Bearer <JWT> Body: {"washer_id": int, "start_time": "...", "end_time": "..."}
-GET /api/v1/bookings/{id} Информация о бронировании Владелец / Админ —
-DELETE /api/v1/bookings/{id} Отменить бронь Владелец / Админ —
-POST /api/v1/issues Отправить жалобу/проблему Bearer <JWT> Body: IssueCreate
-GET /api/v1/issues Список жалоб для коменданта Admin, DormAdmin Query: ?status=OPEN&page=1
-PATCH /api/v1/issues/{id}/status Сменить статус жалобы Admin, DormAdmin Body: {"status": "RESOLVED"}
+cp .env.example .env          # заполнить секреты
+docker compose up --build
 ```
 
----
-
-### the divine prompt
+Во время разработки удобнее держать в Docker только базу, а приложение запускать локально с перезагрузкой при изменениях:
 
 ```
-Я думаю что бд будет состоять из нескольких таблиц:
-1. User: primary int: id, BigInt: telegram_id, foreign key Floor | None: floor
-2. Admin: primary int: id, foreign key User: user_id
-3. Dormitory_Admin: primary int id, foreign key Dormitory: dormitory_id,  foreign key User: user_id
-4. Dormitory: primary int: id, string: name, string: address
-5. Floor: primary int: id, int: floor, foreign key Dormitory: dormitory_id
-6. Washer: primary int: id, string: name, foreign key Floor: floor_id
-7. Booking: primary int: id, foreign key Washer: washer_id, foreign key User: user_id, DateTime: start_time, DateTime: end_time,  enum('ACTIVE', 'CANCELLED', 'COMPLETED'): status
-8. Issue: primary int: id, foreign key User: reporter_id, string: problem_link ( тип + ид), string: text, enum('OPEN', 'RESOLVED', 'REJECTED'): status, datetime: created_at
-
-будет особенная логика проверки на start_time end_time
-(при расширении будет сделана аутентификация через telegram widget)
-
-В fastapi я бы хотел сделать несколько endpoints:
-1. POST /api/v1/auth/telegram header (telegram bot secret key) body (telegram_id) response [JWT, user_id] 
-2. PATCH /api/v1/users/me/floor изменить этаж header (JWT) body (floor_id)
-3. GET /api/v1/users/{user_id}/bookings?page=[int]&page_size=[int] - page_size брони по результату response[<=page_size броней]
-4. GET /api/v1/users/{user_id} информация об пользователе
-5. GET /api/v1/dormitories информация об всех общежитиях
-6. GET /api/v1/dormitories/{dormitory_id} информация об общежитии 
-7. GET /api/v1/floors/{floor_id} информация об  этаже
-8. GET /api/v1/washers/{washer_id} информация об машине
-9. GET /api/v1/washers/{washer_id}/bookings&day=[date]&page=[int|None]&page_size=[int] page_size(или все) броней день в том числе с личной информацией response [<=page_size (все) брони на день]
-10. GET /api/v1/bookings/{booking_id} информация об бронировании
-11. POST /api/v1/bookings сделать бронь header (JWT) body (washer_id=[int] ,start_time=[DateTime],end_time=[DateTime])response [booking_id]
-12. DELETE /api/v1/bookings/{id} отменить бронь header (JWT)
-
-(при расширении будет сделана новые аргументы в /api/v1/usesr/auth
-также можно добавить коментарии/жалобы к записи)
-
-Можешь опять написать совое мнение по поводу данной структуры и написать структуру проекта
+docker compose up -d db
+uvicorn backend.main:app --reload
 ```
 
----
+Документация API: `http://localhost:8000/docs`.
