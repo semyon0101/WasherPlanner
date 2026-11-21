@@ -1,69 +1,65 @@
 # WasherPlanner
 
-Backend для бронирования стиральных машин в общежитиях. Клиент — Telegram-бот, который ходит в REST API от имени пользователя. Стек: FastAPI, SQLAlchemy (синхронный), PostgreSQL.
+Бэкенд для бронирования стиральных машин в общежитиях. Telegram-бот будет обращаться к REST API от имени пользователя. Бэкенд использует FastAPI, синхронный SQLAlchemy и PostgreSQL.
+
+Каркас FastAPI подключает маршруты под `/api/v1`. Два маршрута чтения профиля используют JWT и репозиторий пользователей. Вход через Telegram, смена этажа, чтение общежития и создание брони пока возвращают `501 Not Implemented` после проверки входных данных и учётных данных. Полный список планируемых маршрутов приведён ниже.
 
 ## Что нужно сделать
 
 - [ ] **1. Фундамент**
-  - [ ] дописать зависимости в `requirements.txt`: `sqlalchemy`, `psycopg[binary]`, `pydantic-settings`, `pyjwt`, `uvicorn`
-  - [ ] в `core/config.py` сменить драйвер `asyncpg` на `psycopg`
+  - [x] описать зависимости в `requirements.txt` и настроить синхронный драйвер `psycopg`
+  - [x] собрать роутеры под `/api/v1` в `backend/app/api/v1/router.py`
   - [ ] PostgreSQL в `docker-compose.yaml`
   - [ ] `Dockerfile` для backend и второй сервис в `docker-compose.yaml` (можно в конце, когда приложение уже работает локально)
   - [ ] `.env` из `.env.example`
-  - [ ] удалить `modules/dormitories/`, модель `Dormitory` перенести в `infrastructure`
-  - [ ] `main.py`: подключить роутеры под `/api/v1`, вызвать `Base.metadata.create_all`
 - [ ] **2. Модели** всех восьми таблиц
   - [x] `User`, `Admin`, `DormitoryAdmin` (остались правки)
   - [ ] `Dormitory`, `Floor`, `Washer`
   - [ ] `Booking`
   - [ ] `Issue`
-- [ ] **3. Пользователи и вход**: `users/dependencies.py`, модуль `auth`, модуль `users`
+- [ ] **3. Пользователи и вход** — реализовать вход через Telegram и смену этажа в `app/services/`
 - [ ] **4. Общежития, этажи, машины** — только чтение
 - [ ] **5. Брони** — создание с проверками, список с фильтрами, отмена
 - [ ] **6. Жалобы**
 
-Не входит в MVP, будет позже: создание и изменение общежитий, этажей, машин и назначение админов через API; заметка и контакт в брони; репутация; журнал действий; фото к жалобам; Alembic и pytest.
+Позже планируется добавить создание и изменение общежитий, этажей и машин, назначение админов через API, заметки и контакты в брони, репутацию, журнал действий и фото к жалобам.
 
 ## Структура
 
-```
+```text
 backend/
-├── main.py                 # приложение, подключение роутеров, создание таблиц
-├── core/                   # без чего приложение не запустится
-│   ├── config.py           # настройки из .env
-│   ├── database.py         # движок, сессия, Base, get_db
-│   ├── security.py         # JWT, проверка секрета бота
-│   └── exceptions.py       # HTTP-исключения
-├── common/                 # полезное, но не критичное
-│   └── pagination.py       # параметры страницы, обёртка ответа
-└── modules/
-    ├── __init__.py         # импорт всех models.py
-    ├── infrastructure/     # models, repository, schemas, router
-    ├── users/              # models, repository, schemas, router, dependencies
-    ├── auth/               # schemas, router, service
-    ├── bookings/           # models, repository, schemas, router, service
-    └── issues/             # models, repository, schemas, router, service
+├── app/
+│   ├── main.py
+│   ├── api/
+│   │   ├── deps.py
+│   │   ├── exceptions.py
+│   │   └── v1/
+│   │       ├── router.py
+│   │       └── endpoints/     # auth.py, users.py, dormitories.py, bookings.py
+│   ├── services/             # auth_service.py, user_service.py, ...
+│   ├── repositories/         # user_repository.py, dormitory_repository.py, ...
+│   ├── models/               # user.py, dormitory.py, booking.py
+│   ├── schemas/              # Pydantic-схемы и пагинация
+│   ├── db/                   # base.py и session.py
+│   └── core/                 # config.py, security.py, exceptions.py
+├── alembic/
+│   ├── env.py
+│   ├── script.py.mako
+│   └── versions/
+├── alembic.ini
+└── tests/
+    ├── api/
+    └── repositories/
 ```
 
-### Слои внутри модуля
+### Ответственность слоёв
 
-| Файл            | Отвечает за                                                   |
-| --------------- | ------------------------------------------------------------- |
-| `router.py`     | адреса, аргументы, коды ответов                               |
-| `service.py`    | бизнес-правила и `commit` (есть только там, где есть правила) |
-| `repository.py` | запросы к базе, только `flush`                                |
-| `models.py`     | таблицы                                                       |
-| `schemas.py`    | вид JSON на входе и выходе                                    |
+- `api/` принимает HTTP-запросы и формирует ответы по схемам из `schemas/`. Зависимости в `deps.py` проверяют токен и загружают текущего пользователя. HTTP-исключения остаются в API.
+- `services/` содержит операции приложения и управляет транзакциями. Операция может использовать несколько репозиториев в одной сессии и решает, когда вызвать `commit()`.
+- `repositories/` выполняет запросы через SQLAlchemy и при необходимости вызывает `flush()`. ORM-модели находятся в `models/`. Импорт базового класса из `db/base.py` не создаёт движок. Сессии из `db/session.py` создаются по запросу.
+- `core/` содержит настройки, работу с JWT и исключения приложения. API преобразует ошибки проверки учётных данных в `401`, а `FeatureNotImplementedError` — в `501`.
 
-### Зависимости между модулями
-
-| Модуль           | Зависит от                                              |
-| ---------------- | ------------------------------------------------------- |
-| `infrastructure` | `core`                                                  |
-| `users`          | `core`, `infrastructure`                                |
-| `auth`           | `core`, `users`                                         |
-| `bookings`       | `core`, `common`, `users`, `infrastructure`             |
-| `issues`         | `core`, `common`, `users`, `infrastructure`, `bookings` |
+Начать знакомство удобно с `PATCH /api/v1/users/me/floor`. Файл `app/api/v1/endpoints/users.py` принимает `UserFloorUpdateDTO` и передаёт сессию БД, пользователя и ID этажа в `change_floor()`. Реализация сервиса должна получить этаж через `DormitoryRepository` и сохранить выбор пользователя в одной транзакции. Сервис и методы репозитория пока являются заглушками. Отображение связей `User` с этажом и бронью, а также администратора с общежитием уже настроено. Модели общежития и брони пока содержат только часть полей.
 
 ## Таблицы
 
@@ -148,18 +144,19 @@ backend/
 
 ## Запуск
 
-Заработает после шага 1. В итоге одна команда поднимает и базу, и backend:
+Из корня репозитория установи зависимости и запусти FastAPI.
 
-```
-cp .env.example .env          # заполнить секреты
-docker compose up --build
-```
-
-Во время разработки удобнее держать в Docker только базу, а приложение запускать локально с перезагрузкой при изменениях:
-
-```
-docker compose up -d db
-uvicorn backend.main:app --reload
+```sh
+python -m pip install -r requirements.txt
+python -m uvicorn backend.app.main:app --reload
 ```
 
-Документация API: `http://localhost:8000/docs`.
+Документация доступна по адресу `http://localhost:8000/docs`. Для просмотра схемы API PostgreSQL не нужен. Для запросов к БД и проверки подписанных токенов настрой переменные по `.env.example`. Docker-конфигурация ещё в работе.
+
+### Проверки и миграции
+
+```sh
+python -m unittest discover -s backend/tests -v
+```
+
+Тесты проверяют схему OpenAPI и чтение профиля через репозиторий на SQLite в памяти. Конфигурация Alembic лежит в `backend/alembic.ini`. После завершения ORM-моделей и настройки PostgreSQL можно подготовить первую ревизию командой `python -m alembic -c backend/alembic.ini revision --autogenerate -m "initial schema"`. Просмотри сгенерированную ревизию перед применением.

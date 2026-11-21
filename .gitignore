@@ -225,4 +225,5 @@ scheduler.db
 logs/
 
 CLAUDE.md
+AGENTS.md
 *.docx
