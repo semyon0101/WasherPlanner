@@ -10,7 +10,7 @@ T = TypeVar("T")
 class PaginationParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    page: int = Field(default=1, ge=1, description="Page number")
+    page: int = Field(default=1, ge=1, le=2**31 - 1, description="Page number")
     page_size: int = Field(default=10, ge=1, le=100, description="Items per page")
 
     @property

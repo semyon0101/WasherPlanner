@@ -16,3 +16,27 @@ class JWTExpiredError(JWTReadError):
 
 class JWTInvalidError(JWTReadError):
     """JWT can't be decoded"""
+
+
+class ApplicationError(Exception):
+    """An expected failure of an application operation."""
+
+
+class BadRequestError(ApplicationError):
+    pass
+
+
+class ForbiddenError(ApplicationError):
+    pass
+
+
+class NotFoundError(ApplicationError):
+    pass
+
+
+class ConflictError(ApplicationError):
+    pass
+
+
+class ConfigurationError(ApplicationError):
+    pass

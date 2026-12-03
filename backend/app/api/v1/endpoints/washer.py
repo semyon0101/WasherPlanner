@@ -1,3 +1,41 @@
-from fastapi import APIRouter
+from datetime import date as CalendarDate
+from typing import Annotated
 
-router = APIRouter(prefix="/washer")
+from fastapi import APIRouter, Depends, Path, Query
+
+from backend.app.api.dependencies import (
+    BookingRepo,
+    CurrentUser,
+    DbSession,
+    WasherRepo,
+    verificate_current_user,
+)
+from backend.app.models.washer import Washer
+from backend.app.schemas.booking import WasherAvailabilityDTO
+from backend.app.schemas.washer import WasherDTO, WasherUpdate
+from backend.app.services import booking_service, washer_service
+
+router = APIRouter(prefix="/washers", dependencies=[Depends(verificate_current_user)])
+WasherId = Annotated[int, Path(gt=0, le=2**31 - 1)]
+
+
+@router.get("/{washer_id}", response_model=WasherDTO)
+def read_washer(washer_id: WasherId, repo: WasherRepo) -> Washer:
+    return washer_service.get_washer(repo, washer_id)
+
+
+@router.get("/{washer_id}/availability", response_model=WasherAvailabilityDTO)
+def get_washer_availability(
+    washer_id: WasherId,
+    date: Annotated[CalendarDate, Query()],
+    booking_repo: BookingRepo,
+    washer_repo: WasherRepo,
+) -> WasherAvailabilityDTO:
+    return booking_service.get_washer_availability(booking_repo, washer_repo, washer_id, date)
+
+
+@router.patch("/{washer_id}", response_model=WasherDTO)
+def update_washer(
+    washer_id: WasherId, payload: WasherUpdate, db: DbSession, repo: WasherRepo, actor: CurrentUser
+) -> Washer:
+    return washer_service.update_washer(db, repo, actor, washer_id, payload)

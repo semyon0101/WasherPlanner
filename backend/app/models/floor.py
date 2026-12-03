@@ -8,6 +8,7 @@ from backend.app.db.base import Base
 if TYPE_CHECKING:
     from backend.app.models.dormitory import Dormitory
     from backend.app.models.user import User
+    from backend.app.models.washer import Washer
 
 
 class Floor(Base):
@@ -25,4 +26,11 @@ class Floor(Base):
     number: Mapped[int]
 
     dormitory: Mapped["Dormitory"] = relationship(back_populates="floors")
-    users: Mapped[list["User"]] = relationship(back_populates="floor")
+    users: Mapped[list["User"]] = relationship(
+        back_populates="floor", passive_deletes=True
+    )
+    washers: Mapped[list["Washer"]] = relationship(
+        back_populates="floor",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )

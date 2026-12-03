@@ -13,7 +13,6 @@ if TYPE_CHECKING:
 
 class Dormitory(Base):
     __tablename__ = "dormitories"
-
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str]
     address: Mapped[str]
@@ -23,8 +22,12 @@ class Dormitory(Base):
     )
 
     floors: Mapped[list["Floor"]] = relationship(
-        back_populates="dormitory", cascade="all, delete-orphan"
+        back_populates="dormitory",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     admins: Mapped[list["DormitoryAdmin"]] = relationship(
-        back_populates="dormitory", cascade="all, delete-orphan"
+        back_populates="dormitory",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )

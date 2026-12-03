@@ -1,0 +1,10 @@
+**
+!DockerFile
+!requirements.txt
+!backend/
+!backend/app/
+!backend/app/**
+!backend/alembic/
+!backend/alembic/**
+!backend/alembic.ini
+**/__pycache__/
