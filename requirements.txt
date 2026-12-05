@@ -4,7 +4,7 @@ alembic>=1.13,<2
 anyio==4.15.1
 fastapi==0.161.1
 idna==3.20
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
 pydantic==2.14.1
 pydantic-settings>=2,<3
 pydantic_core==2.50.1

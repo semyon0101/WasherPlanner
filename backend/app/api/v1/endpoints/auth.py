@@ -1,9 +1,16 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, status
 from fastapi.security import APIKeyHeader
 
-from backend.app.api.dependencies import DbSession, UserRepo
+from backend.app.api.dependencies import (
+    CurrentAccessToken,
+    CurrentUser,
+    DbSession,
+    RevokedAccessTokenRepo,
+    UserRepo,
+    verificate_current_user,
+)
 from backend.app.api.exceptions import InternalServerError, UnauthorizedException
 from backend.app.core.exceptions import JWTCreateError, TelegramTokenError
 from backend.app.core.security import verify_bot_secret
@@ -11,6 +18,8 @@ from backend.app.schemas.auth import TelegramLoginDTO, TokenDTO
 from backend.app.services.auth_service import (
     login_with_telegram,
     register_with_telegram,
+    revoke_access_token,
+    revoke_all_access_tokens,
 )
 
 router = APIRouter(prefix="/auth")
@@ -34,6 +43,20 @@ def telegram_login(payload: TelegramLoginDTO, users: UserRepo) -> TokenDTO:
         return login_with_telegram(users, payload.telegram_id)
     except JWTCreateError as exc:
         raise InternalServerError("Could not issue access token") from exc
+
+
+@router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+def logout_all(db: DbSession, users: UserRepo, user: CurrentUser) -> None:
+    revoke_all_access_tokens(db, users, user)
+
+
+@router.post(
+    "/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(verificate_current_user)],
+)
+def logout(db: DbSession, revoked_tokens: RevokedAccessTokenRepo, token: CurrentAccessToken) -> None:
+    revoke_access_token(db, revoked_tokens, token)
 
 
 @router.post("/telegram/register", dependencies=[Depends(authenticate_bot)])

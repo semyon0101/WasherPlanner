@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from sqlalchemy import ColumnElement, Select, func, select
+from sqlalchemy import ColumnElement, Select, func, select, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from backend.app.models.floor import Floor
@@ -83,6 +83,15 @@ class UserRepository:
     def get_by_telegram_id(self, telegram_id: int) -> User | None:
         stmt = select(User).where(User.telegram_id == telegram_id)
         return self.db.execute(stmt).scalar_one_or_none()
+
+    def advance_token_version(self, user_id: int, expected_version: int) -> None:
+        # A concurrent logout from the same generation must not revoke a newer login.
+        statement = (
+            update(User)
+            .where(User.id == user_id, User.token_version == expected_version)
+            .values(token_version=User.token_version + 1)
+        )
+        self.db.execute(statement)
 
     def create(self, telegram_id: int) -> User:
         user = User(telegram_id=telegram_id)

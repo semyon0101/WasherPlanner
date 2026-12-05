@@ -1,5 +1,7 @@
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+import jwt
 from sqlalchemy import func, select
 
 from backend.app.core.config import get_settings
@@ -17,6 +19,86 @@ class IdentityTests(ApiTestCase):
         self.assertEqual(self.client.get(url).status_code, 401)
         invalid = self.client.get(url, headers={"Authorization": "Bearer invalid"})
         self.assertEqual(invalid.status_code, 401)
+
+    def test_logout_revokes_only_the_presented_token(self) -> None:
+        logout_url = "/api/v1/auth/logout"
+        profile_url = "/api/v1/users/me"
+        self.assertEqual(self.client.post(logout_url).status_code, 401)
+        now = datetime.now(UTC)
+        with patch("backend.app.core.security.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            user_id, first = self.login(5014)
+            second_response = self.client.post(
+                "/api/v1/auth/telegram/login",
+                json={"telegram_id": 5014},
+                headers={"X-Bot-Api-Secret": get_settings().BOT_SERVICE_SECRET},
+            )
+        self.assertEqual(second_response.status_code, 200)
+        second = {"Authorization": f"Bearer {second_response.json()['access_token']}"}
+        self.assertNotEqual(first, second)
+        revoked = self.client.post(logout_url, headers=first)
+        self.assertEqual(revoked.status_code, 204, revoked.text)
+        self.assertEqual(revoked.content, b"")
+        self.assertEqual(self.client.get(profile_url, headers=first).status_code, 401)
+        self.assertEqual(self.client.post(logout_url, headers=first).status_code, 401)
+        current = self.client.get(profile_url, headers=second)
+        self.assertEqual(current.status_code, 200, current.text)
+        self.assertEqual(current.json()["id"], user_id)
+        self.assertEqual(
+            self.client.post("/api/v1/auth/logout-all", headers=second).status_code, 204
+        )
+        self.assertEqual(self.client.get(profile_url, headers=second).status_code, 401)
+
+    def test_logout_all_revokes_only_callers_existing_tokens(self) -> None:
+        profile_url = "/api/v1/users/me"
+        logout_url = "/api/v1/auth/logout-all"
+        login_url = "/api/v1/auth/telegram/login"
+        self.assertEqual(self.client.post(logout_url).status_code, 401)
+
+        with patch("backend.app.core.security.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.now(UTC) - timedelta(minutes=1)
+            user_id, first = self.login(5011)
+        _, other_account = self.login(5012)
+        bot_headers = {"X-Bot-Api-Secret": get_settings().BOT_SERVICE_SECRET}
+        second_response = self.client.post(login_url, json={"telegram_id": 5011}, headers=bot_headers)
+        self.assertEqual(second_response.status_code, 200)
+        second = {"Authorization": f"Bearer {second_response.json()['access_token']}"}
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.client.get(profile_url, headers=second).status_code, 200)
+
+        revoked = self.client.post(logout_url, headers=first)
+        self.assertEqual(revoked.status_code, 204, revoked.text)
+        self.assertEqual(revoked.content, b"")
+        for headers in (first, second):
+            self.assertEqual(self.client.get(profile_url, headers=headers).status_code, 401)
+        self.assertEqual(self.client.post(logout_url, headers=first).status_code, 401)
+        self.assertEqual(self.client.get(profile_url, headers=other_account).status_code, 200)
+
+        next_login = self.client.post(login_url, json={"telegram_id": 5011}, headers=bot_headers)
+        self.assertEqual(next_login.status_code, 200)
+        fresh = {"Authorization": f"Bearer {next_login.json()['access_token']}"}
+        profile = self.client.get(profile_url, headers=fresh)
+        self.assertEqual(profile.status_code, 200, profile.text)
+        self.assertEqual(profile.json()["id"], user_id)
+        self.assertEqual(self.client.get(profile_url, headers=second).status_code, 401)
+
+    def test_legacy_token_can_be_revoked_with_either_logout(self) -> None:
+        user_id, _ = self.login(5013)
+        settings = get_settings()
+        now = datetime.now(UTC)
+        profile_url = "/api/v1/users/me"
+        for endpoint, lifetime in (("logout", 1), ("logout-all", 2)):
+            with self.subTest(endpoint=endpoint):
+                token = jwt.encode(
+                    {"sub": str(user_id), "iat": now, "exp": now + timedelta(hours=lifetime)},
+                    settings.JWT_SECRET_KEY,
+                    algorithm=settings.JWT_ALGORITHM,
+                )
+                headers = {"Authorization": f"Bearer {token}"}
+                self.assertEqual(self.client.get(profile_url, headers=headers).status_code, 200)
+                response = self.client.post(f"/api/v1/auth/{endpoint}", headers=headers)
+                self.assertEqual(response.status_code, 204, response.text)
+                self.assertEqual(self.client.get(profile_url, headers=headers).status_code, 401)
 
     def test_bot_secret_required_and_login_is_repeatable(self):
         body = {"telegram_id": 5_000_000_001}
