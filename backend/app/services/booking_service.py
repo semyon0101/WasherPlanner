@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import ColumnElement
+from sqlalchemy import ColumnElement, or_
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
@@ -23,8 +23,12 @@ from backend.app.schemas.booking import (
     BookingCreateDTO,
     BookingFilters,
     WasherAvailabilityDTO,
+    WasherBookingDTO,
+    WasherBookingFilters,
 )
-from backend.app.services.access_service import can_manage_dormitory
+from backend.app.schemas.pagination import PaginatedResponse
+from backend.app.services.access_service import admin_dormitory_ids, is_admin
+from backend.app.services.washer_service import get_washer
 
 
 ONE_MINUTE = timedelta(minutes=1)
@@ -78,11 +82,14 @@ def create_booking(
         )
 
     # Lock the user first to enforce the quota across washers, then lock the washer.
-    if users.lock_by_id(user_id) is None:
+    user = users.lock_by_id(user_id)
+    if user is None:
         raise NotFoundError("User not found")
     washer = washers.lock_by_id(payload.washer_id)
     if washer is None:
         raise NotFoundError("Washer not found")
+    if user.floor is None or user.floor.dormitory_id != washer.floor.dormitory_id:
+        raise ForbiddenError("You can only book washers in your selected dormitory")
     if not washer.is_available:
         raise ConflictError("Washer is unavailable")
 
@@ -105,10 +112,25 @@ def create_booking(
     return booking
 
 
+def _booking_access_filters(user: User) -> list[ColumnElement[bool]]:
+    if is_admin(user):
+        return []
+    own = Booking.user_id == user.id
+    dormitory_ids = admin_dormitory_ids(user)
+    if not dormitory_ids:
+        return [own]
+    return [or_(own, Booking.washer_id.in_(WasherRepository.ids_in_dormitories(dormitory_ids)))]
+
+
+def _washer_day_filters(washer: Washer, day: date) -> tuple[ColumnElement[bool], ...]:
+    start, end = _local_day_bounds(day, _washer_time_zone(washer))
+    return Booking.start_time < end, Booking.end_time > start
+
+
 def list_bookings(
-    bookings: BookingRepository, washers: WasherRepository, params: BookingFilters,
+    bookings: BookingRepository, washers: WasherRepository, user: User, params: BookingFilters,
 ) -> tuple[list[Booking], int]:
-    filters: list[ColumnElement[bool]] = []
+    filters = _booking_access_filters(user)
     if params.user_id is not None:
         filters.append(Booking.user_id == params.user_id)
     if params.washer_id is not None:
@@ -122,11 +144,7 @@ def list_bookings(
     if params.date is not None:
         if params.washer_id is None:
             raise BadRequestError("washer_id is required when filtering by date")
-        washer = washers.get_by_id(params.washer_id)
-        if washer is None:
-            raise NotFoundError("Washer not found")
-        start, end = _local_day_bounds(params.date, _washer_time_zone(washer))
-        filters.extend((Booking.start_time < end, Booking.end_time > start))
+        filters.extend(_washer_day_filters(get_washer(washers, params.washer_id), params.date))
     if params.hours is not None:
         now = datetime.now(UTC)
         try:
@@ -139,6 +157,31 @@ def list_bookings(
             Booking.start_time <= cutoff,
         ))
     return bookings.list_page(filters, offset=params.offset, limit=params.limit)
+
+
+def list_washer_bookings(
+    bookings: BookingRepository,
+    washers: WasherRepository,
+    washer_id: int,
+    params: WasherBookingFilters,
+) -> PaginatedResponse[WasherBookingDTO]:
+    washer = get_washer(washers, washer_id)
+    filters: list[ColumnElement[bool]] = [Booking.washer_id == washer.id]
+    if params.date is not None:
+        filters.extend(_washer_day_filters(washer, params.date))
+    rows, total = bookings.list_page(filters, offset=params.offset, limit=params.limit)
+    return PaginatedResponse[WasherBookingDTO](
+        items=[
+            WasherBookingDTO(
+                id=booking.id,
+                duration_minutes=(_as_utc(booking.end_time) - _as_utc(booking.start_time))
+                // ONE_MINUTE,
+            )
+            for booking in rows
+        ],
+        total=total,
+        params=params,
+    )
 
 
 def get_washer_availability(
@@ -190,8 +233,8 @@ def get_washer_availability(
     return result
 
 
-def get_booking(bookings: BookingRepository, booking_id: int) -> Booking:
-    booking = bookings.get_by_id(booking_id)
+def get_booking(bookings: BookingRepository, user: User, booking_id: int) -> Booking:
+    booking = bookings.get_by_id(booking_id, filters=_booking_access_filters(user))
     if booking is None:
         raise NotFoundError("Booking not found")
     return booking
@@ -200,13 +243,9 @@ def get_booking(bookings: BookingRepository, booking_id: int) -> Booking:
 def cancel_booking(
     db: Session, user: User, booking_id: int, *, bookings: BookingRepository,
 ) -> Booking:
-    booking = bookings.lock_by_id(booking_id)
+    booking = bookings.lock_by_id(booking_id, filters=_booking_access_filters(user))
     if booking is None:
         raise NotFoundError("Booking not found")
-    if booking.user_id != user.id and not can_manage_dormitory(
-        user, booking.washer.floor.dormitory_id,
-    ):
-        raise ForbiddenError("You cannot cancel this booking")
     if booking.status == BookingStatus.CANCELLED:
         raise ConflictError("Booking is already cancelled")
 

@@ -6,9 +6,11 @@ from typing_extensions import TypedDict
 
 
 WasherName = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255, pattern=r"^[^\x00]*$")
 ]
-WasherDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
+WasherDescription = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=4000, pattern=r"^[^\x00]*$")
+]
 
 
 class WasherCreate(BaseModel):

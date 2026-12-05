@@ -13,6 +13,7 @@ def get_session_factory() -> sessionmaker[Session]:
     engine = create_engine(
         url=settings.DATABASE_URL,
         echo=settings.DB_ECHO,
+        hide_parameters=True,
         pool_pre_ping=True,
         pool_size=10,
         max_overflow=20,

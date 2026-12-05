@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import ColumnElement, Select, func, select
@@ -14,14 +15,18 @@ class BookingRepository:
     def matching_ids(*filters: ColumnElement[bool]) -> Select:
         return select(Booking.id).where(*filters)
 
-    def get_by_id(self, booking_id: int) -> Booking | None:
-        stmt = select(Booking).where(Booking.id == booking_id)
+    def get_by_id(
+        self, booking_id: int, *, filters: Sequence[ColumnElement[bool]] = (),
+    ) -> Booking | None:
+        stmt = select(Booking).where(Booking.id == booking_id, *filters)
         return self.db.scalar(stmt)
 
-    def lock_by_id(self, booking_id: int) -> Booking | None:
+    def lock_by_id(
+        self, booking_id: int, *, filters: Sequence[ColumnElement[bool]] = (),
+    ) -> Booking | None:
         stmt = (
             select(Booking)
-            .where(Booking.id == booking_id)
+            .where(Booking.id == booking_id, *filters)
             .with_for_update()
             .execution_options(populate_existing=True)
         )

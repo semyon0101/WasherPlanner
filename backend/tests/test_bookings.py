@@ -1,9 +1,10 @@
 from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
 from unittest.mock import patch
 
 from httpx import Response
 
-from backend.app.models import Booking, Dormitory, DormitoryAdmin, Floor, Washer
+from backend.app.models import Admin, Booking, Dormitory, DormitoryAdmin, Floor, User, Washer
 from backend.app.models.booking import BookingStatus
 from backend.tests.support import ApiTestCase
 
@@ -21,17 +22,25 @@ class BookingTests(ApiTestCase):
             dorm = Dormitory(name="North", address="North Street", timezone="Europe/Moscow")
             other_dorm = Dormitory(name="South", address="South Street", timezone="UTC")
             floor = Floor(number=1, dormitory=dorm)
+            upstairs = Floor(number=2, dormitory=dorm)
             other_floor = Floor(number=1, dormitory=other_dorm)
             washers = [
                 Washer(name="North washer", floor=floor, is_running=True),
                 Washer(name="Unavailable", floor=floor, is_available=False),
                 Washer(name="South washer", floor=other_floor),
+                Washer(name="Upstairs washer", floor=upstairs),
             ]
             db.add_all(washers)
             db.flush()
             db.add(DormitoryAdmin(user_id=self.admin_id, dormitory_id=dorm.id))
+            for user_id in (self.owner_id, self.other_id):
+                db.get(User, user_id).floor_id = floor.id
             self.dormitory_id = dorm.id
-            self.washer_id, self.unavailable_id, self.other_washer_id = [w.id for w in washers]
+            self.floor_id = floor.id
+            self.other_floor_id = other_floor.id
+            self.washer_id, self.unavailable_id, self.other_washer_id, self.upstairs_id = (
+                w.id for w in washers
+            )
 
     def reserve(
         self,
@@ -64,8 +73,71 @@ class BookingTests(ApiTestCase):
         self.assertEqual(conflict.status_code, 409)
         adjacent = self.reserve(end, end + timedelta(hours=1), headers=self.other)
         self.assertEqual(adjacent.status_code, 201, adjacent.text)
-        response = self.client.get(f"{self.endpoint}/{data['id']}", headers=self.other)
+        response = self.client.get(f"{self.endpoint}/{data['id']}", headers=self.owner)
         self.assertEqual(response.json(), data)
+
+    def move_owner(self, floor_id: int | None) -> None:
+        response = self.client.patch(
+            "/api/v1/users/me/floor", headers=self.owner, json={"floor_id": floor_id}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def reserve_in_other_dormitory(self, end: datetime) -> dict[str, Any]:
+        self.move_owner(self.other_floor_id)
+        response = self.reserve(self.start, end, washer_id=self.other_washer_id)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.move_owner(self.floor_id)
+        return response.json()
+
+    def test_creation_requires_washer_in_current_dormitory(self) -> None:
+        end = self.start + timedelta(minutes=45)
+        wrong_dormitory = self.reserve(self.start, end, washer_id=self.other_washer_id)
+        self.assertEqual(wrong_dormitory.status_code, 403, wrong_dormitory.text)
+        upstairs = self.reserve(self.start, end, washer_id=self.upstairs_id)
+        self.assertEqual(upstairs.status_code, 201, upstairs.text)
+        self.move_owner(None)
+        unassigned = self.reserve(self.start, end)
+        self.assertEqual(unassigned.status_code, 403, unassigned.text)
+        local_admin = self.reserve(self.start, end, headers=self.admin)
+        self.assertEqual(local_admin.status_code, 403, local_admin.text)
+
+    def test_booking_details_and_lists_follow_role_scope(self) -> None:
+        system_id, system = self.login(104)
+        with self.session_factory.begin() as db:
+            db.add(Admin(user_id=system_id))
+            db.add(DormitoryAdmin(user_id=system_id, dormitory_id=self.dormitory_id))
+        end = self.start + timedelta(minutes=45)
+        local = self.reserve(self.start, end).json()
+        remote = self.reserve_in_other_dormitory(end)
+        for headers, visible in (
+            (self.owner, [local, remote]),
+            (self.other, []),
+            (self.admin, [local]),
+            (system, [local, remote]),
+        ):
+            with self.subTest(visible=[row["id"] for row in visible]):
+                response = self.client.get(self.endpoint, headers=headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["items"], visible)
+                self.assertEqual(response.json()["total"], len(visible))
+                for booking in (local, remote):
+                    response = self.client.get(
+                        f"{self.endpoint}/{booking['id']}", headers=headers
+                    )
+                    self.assertEqual(response.status_code, 200 if booking in visible else 404)
+                    if booking in visible:
+                        self.assertEqual(response.json(), booking)
+
+        response = self.client.get(self.endpoint, headers=self.other, params={
+            "user_id": self.owner_id, "washer_id": self.washer_id,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total"], 0)
+        response = self.client.get(f"{self.endpoint}/me", headers=system)
+        self.assertEqual(response.json()["items"], [])
+        response = self.client.delete(f"{self.endpoint}/{remote['id']}", headers=system)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "CANCELLED")
 
     def test_time_and_availability_checks(self) -> None:
         for start, duration, status in (
@@ -93,18 +165,18 @@ class BookingTests(ApiTestCase):
             self.assertEqual(result.status_code, 201, result.text)
 
         result = self.reserve(
-            self.start, self.start + timedelta(minutes=30), washer_id=self.other_washer_id,
+            self.start, self.start + timedelta(minutes=30), washer_id=self.upstairs_id,
         )
         self.assertEqual(result.status_code, 409)
 
     def test_cancellation_requires_ownership_or_dormitory_admin(self) -> None:
         end = self.start + timedelta(minutes=30)
         local = self.reserve(self.start, end).json()
-        remote = self.reserve(self.start, end, washer_id=self.other_washer_id).json()
+        remote = self.reserve_in_other_dormitory(end)
 
         for data, headers in ((local, self.other), (remote, self.admin)):
             response = self.client.delete(f"{self.endpoint}/{data['id']}", headers=headers)
-            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.status_code, 404)
 
         for data, headers in ((local, self.admin), (remote, self.owner)):
             url = f"{self.endpoint}/{data['id']}"
@@ -154,7 +226,7 @@ class BookingTests(ApiTestCase):
         ).status_code, 201)
         response = self.client.get(
             self.endpoint,
-            headers=self.other,
+            headers=self.admin,
             params={"washer_id": self.washer_id, "date": midnight.date().isoformat(), "page_size": 1},
         )
         self.assertEqual(response.status_code, 200, response.text)
@@ -163,10 +235,39 @@ class BookingTests(ApiTestCase):
         self.assertEqual(data["total_pages"], 2)
         self.assertEqual(data["items"][0]["user_id"], self.owner_id)
 
+        washer_path = f"/api/v1/washers/{self.washer_id}/bookings"
+        summary = self.client.get(
+            washer_path, headers=self.other,
+            params={"date": midnight.date().isoformat(), "page_size": 1},
+        )
+        self.assertEqual(summary.status_code, 200, summary.text)
+        self.assertEqual(summary.json()["total_pages"], 2)
+        self.assertEqual(
+            summary.json()["items"], [{"id": data["items"][0]["id"], "duration_minutes": 60}]
+        )
+
         filtered = self.client.get(
             self.endpoint, headers=self.owner, params={"user_id": self.owner_id, "hours": 1},
         )
         self.assertEqual(filtered.json()["total"], 0)
+
+    def test_washer_booking_list_returns_only_id_and_duration(self) -> None:
+        booking = self.reserve(self.start, self.start + timedelta(minutes=45)).json()
+        remote = self.reserve_in_other_dormitory(self.start + timedelta(minutes=60))
+        path = f"/api/v1/washers/{self.washer_id}/bookings"
+        for headers in (self.other, self.admin):
+            response = self.client.get(path, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["total"], 1)
+            self.assertEqual(response.json()["items"], [{"id": booking["id"], "duration_minutes": 45}])
+        self.assertEqual(self.client.get(path).status_code, 401)
+        response = self.client.get(path, headers=self.other, params={"user_id": self.owner_id})
+        self.assertEqual(response.status_code, 422)
+        response = self.client.get(
+            f"/api/v1/washers/{self.other_washer_id}/bookings", headers=self.other
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"], [{"id": remote["id"], "duration_minutes": 60}])
 
     def test_day_filter_requires_washer_and_invalid_timezone_has_error_response(self) -> None:
         params = {"date": self.start.date().isoformat()}
@@ -214,11 +315,10 @@ class BookingTests(ApiTestCase):
             200,
         )
         self.assertEqual(self.reserve(self.start, end).status_code, 201)
-        remote = self.reserve(self.start, end, washer_id=self.other_washer_id)
-        self.assertEqual(remote.status_code, 201, remote.text)
+        remote = self.reserve_in_other_dormitory(end)
         self.assertEqual(
             self.client.delete(
-                f"{self.endpoint}/{remote.json()['id']}", headers=self.owner
+                f"{self.endpoint}/{remote['id']}", headers=self.owner
             ).status_code,
             200,
         )

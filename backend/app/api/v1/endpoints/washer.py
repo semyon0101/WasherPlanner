@@ -11,7 +11,8 @@ from backend.app.api.dependencies import (
     verificate_current_user,
 )
 from backend.app.models.washer import Washer
-from backend.app.schemas.booking import WasherAvailabilityDTO
+from backend.app.schemas.booking import WasherAvailabilityDTO, WasherBookingDTO, WasherBookingFilters
+from backend.app.schemas.pagination import PaginatedResponse
 from backend.app.schemas.washer import WasherDTO, WasherUpdate
 from backend.app.services import booking_service, washer_service
 
@@ -32,6 +33,16 @@ def get_washer_availability(
     washer_repo: WasherRepo,
 ) -> WasherAvailabilityDTO:
     return booking_service.get_washer_availability(booking_repo, washer_repo, washer_id, date)
+
+
+@router.get("/{washer_id}/bookings", response_model=PaginatedResponse[WasherBookingDTO])
+def list_washer_bookings(
+    washer_id: WasherId,
+    params: Annotated[WasherBookingFilters, Query()],
+    booking_repo: BookingRepo,
+    washer_repo: WasherRepo,
+) -> PaginatedResponse[WasherBookingDTO]:
+    return booking_service.list_washer_bookings(booking_repo, washer_repo, washer_id, params)
 
 
 @router.patch("/{washer_id}", response_model=WasherDTO)

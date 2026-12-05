@@ -16,10 +16,10 @@ def validate_timezone(value: str) -> str:
 
 
 DormitoryName = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255, pattern=r"^[^\x00]*$")
 ]
 DormitoryAddress = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000, pattern=r"^[^\x00]*$")
 ]
 DormitoryTimezone = Annotated[
     str,

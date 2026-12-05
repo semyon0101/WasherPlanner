@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-from backend.app.models import Admin, Dormitory, DormitoryAdmin, Floor, Washer
+from backend.app.models import Admin, Dormitory, DormitoryAdmin, Floor, User, Washer
 from backend.tests.support import ApiTestCase
 
 
@@ -9,7 +9,7 @@ class CatalogManagementTests(ApiTestCase):
         super().setUp()
         global_admin_id, self.global_admin = self.login(201)
         local_admin_id, self.local_admin = self.login(202)
-        _, self.resident = self.login(203)
+        resident_id, self.resident = self.login(203)
         with self.session_factory.begin() as db:
             db.add_all(
                 [
@@ -28,6 +28,7 @@ class CatalogManagementTests(ApiTestCase):
                 ]
             )
             db.flush()
+            db.get(User, resident_id).floor_id = 1
             db.add_all(
                 [
                     Washer(id=1, floor_id=1, name="Washer North"),
@@ -82,6 +83,18 @@ class CatalogManagementTests(ApiTestCase):
         response = self.client.patch(floor_path, headers=self.local_admin, json={"number": 2})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["number"], 2)
+
+    def test_catalog_rejects_text_that_postgres_cannot_store(self) -> None:
+        for method, path, payload, headers in (
+            ("POST", "/api/v1/dormitories",
+             {"name": "North\x00", "address": "First", "timezone": "UTC"}, self.global_admin),
+            ("PATCH", "/api/v1/dormitories/1", {"address": "First\x00"}, self.global_admin),
+            ("POST", "/api/v1/floors/1/washers", {"name": "Washer\x00"}, self.local_admin),
+            ("PATCH", "/api/v1/washers/1", {"description": "First\x00"}, self.local_admin),
+        ):
+            with self.subTest(method=method, path=path):
+                response = self.client.request(method, path, headers=headers, json=payload)
+                self.assertEqual(response.status_code, 422, response.text)
 
     def test_washer_maintenance_preserves_bookings_and_blocks_new_ones(self) -> None:
         response = self.client.post(

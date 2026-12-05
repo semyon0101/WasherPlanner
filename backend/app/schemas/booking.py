@@ -70,6 +70,15 @@ class BookingFilters(MyBookingFilters):
     user_id: Annotated[int | None, Field(gt=0, le=2**31 - 1)] = None
 
 
+class WasherBookingFilters(PaginationParams):
+    date: CalendarDate | None = None
+
+
+class WasherBookingDTO(BaseModel):
+    id: int
+    duration_minutes: int
+
+
 class AvailabilityWindowDTO(BaseModel):
     start_time: AwareDatetime
     end_time: AwareDatetime

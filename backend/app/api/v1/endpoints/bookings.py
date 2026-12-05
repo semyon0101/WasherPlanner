@@ -10,6 +10,7 @@ from backend.app.api.dependencies import (
     WasherRepo,
 )
 from backend.app.models.booking import Booking
+from backend.app.models.user import User
 from backend.app.schemas.booking import (
     BookingCreateDTO,
     BookingDTO,
@@ -27,10 +28,10 @@ BookingId = Annotated[int, Path(gt=0, le=2**31 - 1)]
 def list_bookings(
     bookings: BookingRepo,
     washers: WasherRepo,
-    _user: CurrentUser,
+    user: CurrentUser,
     params: Annotated[BookingFilters, Query()],
 ) -> PaginatedResponse[BookingDTO]:
-    return _booking_page(bookings, washers, params)
+    return _booking_page(bookings, washers, user, params)
 
 
 @router.get("/me", response_model=PaginatedResponse[BookingDTO])
@@ -41,13 +42,13 @@ def list_my_bookings(
     params: Annotated[MyBookingFilters, Query()],
 ) -> PaginatedResponse[BookingDTO]:
     filters = BookingFilters(**params.model_dump(), user_id=user.id)
-    return _booking_page(bookings, washers, filters)
+    return _booking_page(bookings, washers, user, filters)
 
 
 def _booking_page(
-    bookings: BookingRepo, washers: WasherRepo, params: BookingFilters
+    bookings: BookingRepo, washers: WasherRepo, user: User, params: BookingFilters
 ) -> PaginatedResponse[BookingDTO]:
-    rows, total = booking_service.list_bookings(bookings, washers, params)
+    rows, total = booking_service.list_bookings(bookings, washers, user, params)
     return PaginatedResponse[BookingDTO](
         items=[BookingDTO.model_validate(booking) for booking in rows],
         total=total,
@@ -80,9 +81,9 @@ def create_booking(
 
 @router.get("/{booking_id}", response_model=BookingDTO)
 def get_booking(
-    bookings: BookingRepo, _user: CurrentUser, booking_id: BookingId
+    bookings: BookingRepo, user: CurrentUser, booking_id: BookingId
 ) -> Booking:
-    return booking_service.get_booking(bookings, booking_id)
+    return booking_service.get_booking(bookings, user, booking_id)
 
 
 @router.delete("/{booking_id}", response_model=BookingDTO)
