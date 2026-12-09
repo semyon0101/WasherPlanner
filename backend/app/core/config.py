@@ -1,7 +1,7 @@
 from functools import lru_cache
 from urllib.parse import quote
 
-from pydantic import computed_field, field_validator, model_validator
+from pydantic import PositiveInt, SecretStr, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     BOOKING_MAX_DURATION_MINUTES: int = 180
     BOOKING_MAX_FUTURE_DAYS: int = 14
     BOOKING_MAX_FUTURE_PER_USER: int = 3
+    WASHER_SENSOR_STALE_AFTER_SECONDS: PositiveInt = 300
+    ESP_API_KEY: SecretStr = SecretStr("")
 
     @model_validator(mode="after")
     def validate_booking_duration_limits(self) -> "Settings":

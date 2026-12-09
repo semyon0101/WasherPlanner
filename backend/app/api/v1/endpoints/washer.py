@@ -13,7 +13,7 @@ from backend.app.api.dependencies import (
 from backend.app.models.washer import Washer
 from backend.app.schemas.booking import WasherAvailabilityDTO, WasherBookingDTO, WasherBookingFilters
 from backend.app.schemas.pagination import PaginatedResponse
-from backend.app.schemas.washer import WasherDTO, WasherUpdate
+from backend.app.schemas.washer import WasherDTO, WasherSensorBindingDTO, WasherUpdate
 from backend.app.services import booking_service, washer_service
 
 router = APIRouter(prefix="/washers", dependencies=[Depends(verificate_current_user)])
@@ -23,6 +23,11 @@ WasherId = Annotated[int, Path(gt=0, le=2**31 - 1)]
 @router.get("/{washer_id}", response_model=WasherDTO)
 def read_washer(washer_id: WasherId, repo: WasherRepo) -> Washer:
     return washer_service.get_washer(repo, washer_id)
+
+
+@router.get("/{washer_id}/sensor", response_model=WasherSensorBindingDTO)
+def read_washer_sensor(washer_id: WasherId, repo: WasherRepo, actor: CurrentUser) -> Washer:
+    return washer_service.get_managed_washer(repo, actor, washer_id)
 
 
 @router.get("/{washer_id}/availability", response_model=WasherAvailabilityDTO)

@@ -6,6 +6,7 @@ from backend.app.api.v1.endpoints import (
     dormitory,
     floor,
     issues,
+    sensors,
     users,
     washer,
 )
@@ -17,4 +18,5 @@ api_router.include_router(dormitory.router)
 api_router.include_router(floor.router)
 api_router.include_router(users.router)
 api_router.include_router(issues.router)
+api_router.include_router(sensors.router)
 api_router.include_router(washer.router)

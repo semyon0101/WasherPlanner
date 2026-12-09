@@ -30,6 +30,13 @@ def verify_bot_secret(provided_secret: str) -> None:
         raise TelegramTokenError("Invalid bot service secret")
 
 
+def is_valid_esp_api_key(provided_key: str | None) -> bool:
+    expected_key = get_settings().ESP_API_KEY.get_secret_value()
+    return bool(expected_key.strip()) and provided_key is not None and hmac.compare_digest(
+        provided_key.encode(), expected_key.encode()
+    )
+
+
 def create_access_token(user_id: int, token_version: int) -> str:
     settings = get_settings()
     now = datetime.now(UTC)
