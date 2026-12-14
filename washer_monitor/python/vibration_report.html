@@ -1,0 +1,44 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Washing Machine Lab · анализ цикла</title>
+<style>
+*{box-sizing:border-box}body{max-width:1450px;margin:2em auto;padding:0 2vw;font:15px system-ui;color:#172c35;background:#f8faf9}h1{font-size:clamp(22px,3vw,36px)}canvas{width:100%;height:430px;background:white;border:1px solid #bbcdca;touch-action:none}input{width:min(35%,420px);vertical-align:middle}button{padding:.45em .8em;cursor:pointer}label,button{margin-right:1em}output{display:block;min-height:3em;font-variant-numeric:tabular-nums}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.45em;border-bottom:1px solid #cad7d4}tr[data-time]{cursor:pointer}.scroll{max-height:430px;overflow:auto}th{position:sticky;top:0;background:#e0eae7}.legend span{margin-right:1em}
+</style>
+<h1>Вибрации и состояния машины</h1>
+<p>Графики используют время выдачи решения по часам Sensor, с. Выберите участок перетаскиванием. Щелчок по строке таблицы открывает окрестность перехода.</p>
+<p><button id="reset">Весь цикл</button><button id="zoom">Увеличить ×2</button><label>Положение <input id="pan" type="range" min="0" max="1000" value="0"></label></p>
+<canvas id="chart" aria-label="Синхронные RMS, спектрограмма, обороты, состояния и разметка"></canvas>
+<output id="details" aria-live="polite"></output><p class="legend" id="legend"></p>
+<h2>Переходы FSM</h2><div class="scroll"><table><thead><tr><th>Время, с</th><th>Состояние</th><th>Фаза цикла</th><th>Причина</th><th>Основание оценки</th></tr></thead><tbody id="body"></tbody></table></div>
+<script>
+const [rows, transitions, events]=/*DATA*/;
+const canvas=document.getElementById('chart'),ctx=canvas.getContext('2d'),img=new Image();
+const colors={UNKNOWN:'#bec8c7',REST:'#467a92',ACTIVE:'#c57e28',SPIN:'#7855a2'};
+const marks=Object.fromEntries([...new Set(events.map(e=>e[1]))].map((s,i)=>[s,'hsl('+Math.round(i*137.5%360)+' 60% 38%)']));
+const first=rows[0][0],last=rows.at(-1)[0],step=(last-first)/Math.max(1,rows.length-1);
+let a=first,b=Math.max(last,first+1),cursor=null,drag=null;
+function coord(t){return 95+(t-a)/(b-a)*(canvas.clientWidth-111)}
+function time(x){return a+(x-95)/(canvas.clientWidth-111)*(b-a)}
+function range(lo,hi){let width=Math.min(Math.max(5,hi-lo),Math.max(last-first,1));a=Math.max(first,Math.min(last-width,lo));b=a+width;pan.value=(a-first)/Math.max(1,last-first-width)*1000;draw()}
+function draw(){
+ let W=canvas.clientWidth,H=430,d=devicePixelRatio||1;canvas.width=W*d;canvas.height=H*d;ctx.setTransform(d,0,0,d,0,0);ctx.font='12px system-ui';ctx.fillStyle='#243a3b';
+ for(const [text,y] of [['RMS, g (log)',20],['1',32],['0,001',89],['Спектр, Гц',115],['50',137],['0',216],['об/мин',240],['1100',253],['0',305],['FSM',333],['Оператор',365],['Время, с',410]])ctx.fillText(text,6,y);
+ ctx.save();ctx.beginPath();ctx.rect(95,0,W-111,H);ctx.clip();
+ if(img.complete&&img.naturalWidth)ctx.drawImage(img,coord(first-step/2),124,coord(last+step/2)-coord(first-step/2),92);
+ for(const [col,scale,color] of [[1,v=>90-(Math.log10(Math.max(.001,v))+3)*20,'#117266'],[2,v=>305-v/1100*55,'#354b82']]){
+ ctx.beginPath();ctx.strokeStyle=color;let fresh=true;for(const r of rows){if(r[0]<a-step||r[0]>b+step)continue;if(r[col]===null){fresh=true;continue}let x=coord(r[0]),y=scale(r[col]);if(fresh)ctx.moveTo(x,y);else ctx.lineTo(x,y);ctx.fillRect(x,y,1,1);fresh=false}ctx.stroke()}
+ rows.forEach((r,i)=>{if(r[0]<a-step||r[0]>b)return;ctx.fillStyle=colors[r[3]];ctx.fillRect(coord(r[0]),320,Math.max(1,coord(rows[i+1]?.[0]??last)-coord(r[0])),20)});
+ for(const e of events){ctx.fillStyle=marks[e[1]];ctx.fillRect(coord(e[0]),348,2,20)}
+ for(let j=0;j<=8;j++){let t=a+(b-a)*j/8;ctx.fillStyle='#344';ctx.fillText(t.toFixed(1),Math.min(W-50,coord(t)),405)}
+ if(cursor!==null){ctx.strokeStyle='#26363b';ctx.beginPath();ctx.moveTo(coord(cursor),10);ctx.lineTo(coord(cursor),380);ctx.stroke()}
+ if(drag!==null&&cursor!==null){ctx.fillStyle='#5672a633';ctx.fillRect(coord(drag),5,coord(cursor)-coord(drag),370)}ctx.restore();
+}
+canvas.onpointermove=e=>{cursor=Math.max(a,Math.min(b,time(e.offsetX)));const r=rows.reduce((v,r)=>Math.abs(r[0]-cursor)<Math.abs(v[0]-cursor)?r:v);const near=events.filter(v=>Math.abs(v[0]-cursor)<Math.max(.7,(b-a)*5/canvas.clientWidth));details.textContent=r[0].toFixed(2)+' с · '+r[3]+' · '+r[4]+' · RMS '+(r[1]??'—')+' g · '+(r[2]?.toFixed(1)??'—')+' об/мин '+near.map(e=>e[0].toFixed(1)+' с '+e[1]+(e[2]?' ('+e[2]+')':'')+(e[3]==='low'?' [?]':'')).join(' / ');draw()};
+canvas.onpointerdown=e=>{drag=time(e.offsetX);canvas.setPointerCapture(e.pointerId)};
+canvas.onpointerup=e=>{let t=time(e.offsetX),s=drag;drag=null;if(s!==null&&Math.abs(t-s)>2)range(Math.min(s,t),Math.max(s,t));else draw()};
+reset.onclick=()=>range(first,last);zoom.onclick=()=>range((3*a+b)/4,(a+3*b)/4);pan.oninput=()=>{let w=b-a,lo=first+(last-first-w)*pan.value/1000;range(lo,lo+w)};
+for(const [key,c] of Object.entries(colors)){const s=document.createElement('span');s.textContent='■ '+key;s.style.color=c;legend.append(s)}
+legend.append('Спектр от −95 до −20 дБ (g²/бин). '+(events.length?'Риски оператора — точечные события.':'Слепой прогноз. Метки отсутствуют.'));
+for(const [key,c] of Object.entries(marks)){const s=document.createElement('span');s.textContent=' │ '+key;s.style.color=c;legend.append(s)}
+for(const t of transitions){let tr=document.createElement('tr');tr.dataset.time=t.decision_s;tr.onclick=()=>range(+t.decision_s-20,+t.decision_s+20);for(const v of [(+t.decision_s).toFixed(2),t.from_state+' → '+t.to_state,t.from_phase+' → '+t.to_phase,t.reason,t.confidence]){let td=document.createElement('td');td.textContent=v;tr.append(td)}document.getElementById('body').append(tr)}
+img.onload=draw;img.src='data:image/png;base64,@HEAT@';window.onresize=draw;draw();
+</script></html>
