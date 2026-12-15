@@ -23,3 +23,8 @@ class Complaint(StatesGroup):
     entering_description = State()
     sending_photo = State()
     confirming = State()
+
+
+class Registration(StatesGroup):
+    choosing_dormitory = State()
+    choosing_floor = State()

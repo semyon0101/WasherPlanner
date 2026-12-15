@@ -1,3 +1,4 @@
+
 import uuid
 import asyncio
 from datetime import datetime, date, timedelta
@@ -7,7 +8,9 @@ from aiogram import Router
 from aiogram.types import (
     Message,
     CallbackQuery,
-    ReplyKeyboardRemove
+    ReplyKeyboardRemove,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton
 )
 from aiogram.fsm.context import FSMContext
 
@@ -17,8 +20,15 @@ from keyboards import (
     create_keyboard,
     create_calendar,
     confirm_keyboard,
-    main_keyboard
+    main_keyboard,
+    delete_confirm_keyboard
 )
+from config import USE_BACKEND
+from services.laundry_service import laundry_service
+from services.booking_service import booking_service
+from services.user_service import user_service
+from services.session_service import get_access_token
+from services.api_client import APIError
 
 router = Router()
 
@@ -122,14 +132,92 @@ def get_busy_intervals(building, floor, washer, selected_date):
     return result
 
 
-# Кнопка бронирования
-@router.message(lambda message: message.text == "🧺 Забронировать стирку")
+
+@router.message(
+    lambda message: message.text == "🧺 Забронировать стирку"
+)
 async def booking(message: Message, state: FSMContext):
+    await state.clear()
+
+    if USE_BACKEND:
+        access_token = get_access_token(message.from_user.id)
+
+        if not access_token:
+            await message.answer(
+                "Необходимо авторизоваться. Нажми /start."
+            )
+            return
+
+        try:
+            profile = await user_service.get_profile(
+                access_token
+            )
+
+            if profile["floor_id"] is None:
+                await message.answer(
+                    "Сначала выбери место проживания. "
+                    "Нажми /start."
+                )
+                return
+
+            user_floor = await laundry_service.get_floor(
+                profile["floor_id"],
+                access_token
+            )
+
+            dormitory = await laundry_service.get_dormitory(
+                user_floor["dormitory_id"],
+                access_token
+            )
+
+            floors = dormitory["floors"]
+
+            if not floors:
+                await message.answer(
+                    "В общежитии пока нет доступных этажей."
+                )
+                return
+
+            floor_options = {
+                f"Этаж {floor['number']}": floor["id"]
+                for floor in floors
+            }
+
+            await state.update_data(
+                building=dormitory["name"],
+                dormitory_id=dormitory["id"],
+                timezone=dormitory["timezone"],
+                floor_options=floor_options
+            )
+
+            await state.set_state(Booking.choosing_floor)
+
+            await message.answer(
+                f"🏢 Твоё общежитие: {dormitory['name']}\n\n"
+                "Выбери этаж:",
+                reply_markup=create_keyboard(
+                    floor_options.keys()
+                )
+            )
+
+        except APIError:
+            await state.clear()
+            await message.answer(
+                "Не удалось получить данные с сервера. "
+                "Попробуй позже.",
+                reply_markup=main_keyboard
+            )
+
+        return
+
+    # Локальный режим
     await state.set_state(Booking.choosing_building)
+
     await message.answer(
         "🧺 Выберите корпус:",
         reply_markup=create_keyboard(buildings.keys())
     )
+
 
 
 # Выбор корпуса
@@ -156,12 +244,83 @@ async def choose_building(message: Message, state: FSMContext):
 @router.message(Booking.choosing_floor)
 async def choose_floor(message: Message, state: FSMContext):
     floor = message.text
-
     data = await state.get_data()
+
+    if USE_BACKEND:
+        access_token = get_access_token(message.from_user.id)
+
+        if not access_token:
+            await state.clear()
+            await message.answer(
+                "Необходимо авторизоваться. Нажми /start."
+            )
+            return
+
+        floor_options = data.get("floor_options", {})
+
+        if floor not in floor_options:
+            await message.answer(
+                "Пожалуйста, выбери этаж с помощью кнопок."
+            )
+            return
+
+        floor_id = floor_options[floor]
+
+        try:
+            floor_data = await laundry_service.get_floor(
+                floor_id,
+                access_token
+            )
+
+            washers = [
+                washer
+                for washer in floor_data["washers"]
+                if washer["is_available"]
+            ]
+
+            if not washers:
+                await message.answer(
+                    "На этом этаже нет доступных машин. "
+                    "Выбери другой этаж."
+                )
+                return
+
+            washer_options = {
+                f"{washer['name']} (ID: {washer['id']})":
+                    washer["id"]
+                for washer in washers
+            }
+
+            await state.update_data(
+                floor=floor,
+                floor_id=floor_id,
+                washer_options=washer_options
+            )
+
+            await state.set_state(Booking.choosing_washer)
+
+            await message.answer(
+                "Выбери стиральную машину:",
+                reply_markup=create_keyboard(
+                    washer_options.keys()
+                )
+            )
+
+        except APIError:
+            await message.answer(
+                "Не удалось загрузить стиральные машины. "
+                "Попробуй ещё раз."
+            )
+
+        return
+
+    # Локальный режим
     building = data["building"]
 
     if floor not in buildings[building]:
-        await message.answer("Пожалуйста, выбери этаж с помощью кнопок.")
+        await message.answer(
+            "Пожалуйста, выбери этаж с помощью кнопок."
+        )
         return
 
     await state.update_data(floor=floor)
@@ -185,27 +344,48 @@ async def choose_floor(message: Message, state: FSMContext):
 @router.message(Booking.choosing_washer)
 async def choose_washer(message: Message, state: FSMContext):
     washer = message.text
-
     data = await state.get_data()
-    building = data["building"]
-    floor = data["floor"]
 
-    washer_count = buildings[building][floor]
+    if USE_BACKEND:
+        washer_options = data.get("washer_options", {})
 
-    washers = [
-        f"Стиральная машина {number}"
-        for number in range(1, washer_count + 1)
-    ]
+        if washer not in washer_options:
+            await message.answer(
+                "Пожалуйста, выбери машину с помощью кнопок."
+            )
+            return
 
-    if washer not in washers:
-        await message.answer(
-            "Пожалуйста, выбери машину с помощью кнопок."
+        await state.update_data(
+            washer=washer,
+            washer_id=washer_options[washer]
         )
-        return
 
-    await state.update_data(washer=washer)
+    else:
+        building = data["building"]
+        floor = data["floor"]
+
+        washer_count = buildings[building][floor]
+
+        washers = [
+            f"Стиральная машина {number}"
+            for number in range(1, washer_count + 1)
+        ]
+
+        if washer not in washers:
+            await message.answer(
+                "Пожалуйста, выбери машину с помощью кнопок."
+            )
+            return
+
+        await state.update_data(washer=washer)
 
     data = await state.get_data()
+
+    timezone = ZoneInfo(
+        data.get("timezone", "Europe/Moscow")
+    )
+
+    today = datetime.now(timezone).date()
 
     await state.set_state(Booking.choosing_date)
 
@@ -219,105 +399,197 @@ async def choose_washer(message: Message, state: FSMContext):
         f"Корпус: {data['building']}\n"
         f"Этаж: {data['floor']}\n"
         f"Машина: {data['washer']}\n\n"
-        f"📅 Выбери дату стирки в календаре "
-        f"или введи её сообщением:",
+        "📅 Выбери дату стирки в календаре "
+        "или введи её сообщением:",
         reply_markup=create_calendar(
-            date.today().year,
-            date.today().month
+            today.year,
+            today.month
         )
     )
+
+
+
+async def process_selected_date(
+    message: Message,
+    state: FSMContext,
+    selected_date: date,
+    user_id: int
+):
+    data = await state.get_data()
+
+    timezone = ZoneInfo(
+        data.get("timezone", "Europe/Moscow")
+    )
+
+    today = datetime.now(timezone).date()
+
+    if selected_date < today:
+        await message.answer(
+            "❌ Нельзя выбрать прошедшую дату."
+        )
+        return False
+
+    date_text = selected_date.strftime("%d.%m.%Y")
+
+    if USE_BACKEND:
+        access_token = get_access_token(user_id)
+
+        if not access_token:
+            await state.clear()
+            await message.answer(
+                "Сессия завершена. Нажми /start."
+            )
+            return False
+
+        try:
+            availability = await laundry_service.get_availability(
+                data["washer_id"],
+                selected_date,
+                access_token
+            )
+
+            windows = availability["windows"]
+
+            if not windows:
+                await message.answer(
+                    "❌ На эту дату нет свободного времени.\n"
+                    "Выбери другую дату."
+                )
+                return False
+
+            intervals = []
+
+            for window in windows:
+                start = datetime.fromisoformat(
+                    window["start_time"]
+                ).astimezone(timezone)
+
+                end = datetime.fromisoformat(
+                    window["end_time"]
+                ).astimezone(timezone)
+
+                intervals.append(
+                    f"• {start.strftime('%d.%m %H:%M')}"
+                    f" — {end.strftime('%d.%m %H:%M')}"
+                )
+
+            intervals_text = "\n".join(intervals)
+
+            await state.update_data(
+                availability=availability
+            )
+
+            schedule_text = (
+                f"🟢 Свободные интервалы:\n"
+                f"{intervals_text}\n\n"
+                f"Минимальная продолжительность: "
+                f"{availability['min_duration_minutes']} мин.\n"
+                f"Максимальная продолжительность: "
+                f"{availability['max_duration_minutes']} мин."
+            )
+
+        except APIError:
+            await message.answer(
+                "Не удалось получить расписание с сервера. "
+                "Попробуй ещё раз."
+            )
+            return False
+
+    else:
+        busy_intervals = get_busy_intervals(
+            data["building"],
+            data["floor"],
+            data["washer"],
+            date_text
+        )
+
+        intervals_text = (
+            "\n".join(busy_intervals)
+            if busy_intervals
+            else "Пока нет занятых интервалов."
+        )
+
+        schedule_text = (
+            f"Занятое время:\n{intervals_text}"
+        )
+
+    await state.update_data(date=date_text)
+    await state.set_state(Booking.choosing_time)
+
+    await message.answer(
+        f"📅 Дата: {date_text}\n\n"
+        f"{schedule_text}\n\n"
+        "Теперь введи желаемый интервал стирки.\n"
+        "Формат: ЧЧ:ММ-ЧЧ:ММ\n"
+        "Например: 10:30-12:00"
+    )
+
+    return True
 
 
 # Выбор даты
 @router.message(Booking.choosing_date)
 async def choose_date(message: Message, state: FSMContext):
-    date_text = message.text.strip()
+    date_text = (message.text or "").strip()
 
     try:
         try:
-            selected_date = datetime.strptime(date_text, "%d.%m.%Y")
+            selected_date = datetime.strptime(
+                date_text, "%d.%m.%Y"
+            ).date()
+
         except ValueError:
-            selected_date = datetime.strptime(date_text, "%d.%m.%y")
+            selected_date = datetime.strptime(
+                date_text, "%d.%m.%y"
+            ).date()
 
     except ValueError:
         await message.answer(
-            "Неверный формат даты. Введи дату так:\n"
-            "08.12.2026 или 08.12.26"
+            "Неверный формат даты.\n"
+            "Введи дату в формате ДД.ММ.ГГГГ."
         )
         return
 
-    # Проверяем, не выбрана ли прошедшая дата
-    today = datetime.now(ZoneInfo("Europe/Moscow")).date()
-
-    if selected_date.date() < today:
-        await message.answer(
-            "❌ Нельзя забронировать стиральную машину на прошедшую дату."
-        )
-        return
-
-    date = selected_date.strftime("%d.%m.%Y")
-
-    await state.update_data(date=date)
-
-    data = await state.get_data()
-    busy_intervals = get_busy_intervals(
-    data["building"],
-    data["floor"],
-    data["washer"],
-    data["date"]
+    await process_selected_date(
+        message,
+        state,
+        selected_date,
+        message.from_user.id
     )
-
-    if busy_intervals:
-        intervals_text = "\n".join(busy_intervals)
-    else:
-        intervals_text = "Пока нет занятых интервалов."
-        
-    await state.set_state(Booking.choosing_time)
-    await message.answer(
-        f"📅 Дата: {date}\n\n"
-        f"Занятое время:\n{intervals_text}\n\n"
-        f"Теперь введи желаемый интервал стирки.\n"
-        f"Формат: ЧЧ:ММ-ЧЧ:ММ\n"
-        f"Например: 10:30-12:00"
-    )    
 
 
 # Переключение месяцев календаря
+
 @router.callback_query(
-    lambda callback: callback.data and
-    (callback.data.startswith("prev_") or callback.data.startswith("next_"))
+    Booking.choosing_date,
+    lambda callback: callback.data
+    and callback.data.startswith("day_")
 )
-async def change_calendar(callback: CallbackQuery):
-    action, year, month = callback.data.split("_")
+async def choose_calendar_date(
+    callback: CallbackQuery,
+    state: FSMContext
+):
+    await callback.answer()
 
-    year = int(year)
-    month = int(month)
+    _, year, month, day = callback.data.split("_")
 
-    if action == "prev":
-        month -= 1
-
-        if month == 0:
-            month = 12
-            year -= 1
-
-    else:
-        month += 1
-
-        if month == 13:
-            month = 1
-            year += 1
-
-    current_date = date.today()
-
-    if (year, month) < (current_date.year, current_date.month):
-        await callback.answer("Нельзя выбрать прошедший месяц.")
-        return
-
-    await callback.message.edit_reply_markup(
-        reply_markup=create_calendar(year, month)
+    selected_date = date(
+        int(year),
+        int(month),
+        int(day)
     )
 
-    await callback.answer()
+    success = await process_selected_date(
+        callback.message,
+        state,
+        selected_date,
+        callback.from_user.id
+    )
+
+    if success:
+        await callback.message.edit_reply_markup(
+            reply_markup=None
+        )
 
 
 # Выбор конкретного дня
@@ -633,8 +905,144 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
     )
 
     await state.clear()
+    await callback.message.edit_reply_markup(reply_markup=None)
     await callback.answer()
 
+
+# Отображение бронирований пользователя
+async def show_my_bookings(message: Message, user_id: int):
+    found_bookings = []
+
+    for booking_key, intervals in bookings.items():
+        building, floor, washer, booking_date = booking_key
+
+        for booking in intervals:
+            if booking["user_id"] == user_id:
+                found_bookings.append({
+                    "id": booking["id"],
+                    "text": (
+                        f"🏢 {building}\n"
+                        f"Этаж: {floor}\n"
+                        f"Машина: {washer}\n"
+                        f"Дата: {booking_date}\n"
+                        f"Время: {booking['start_time']}–{booking['end_time']}"
+                    )
+                })
+
+    if not found_bookings:
+        await message.answer("📭 У тебя пока нет бронирований.")
+        return
+
+    for number, booking in enumerate(found_bookings, start=1):
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="❌ Отменить",
+                        callback_data=f"delete_booking_{booking['id']}"
+                    )
+                ]
+            ]
+        )
+
+        await message.answer(
+            f"📅 Бронирование №{number}\n\n{booking['text']}",
+            reply_markup=keyboard
+        )
+
+
+# Кнопка «Мои бронирования»
+@router.message(lambda message: message.text == "📅 Мои бронирования")
+async def my_bookings(message: Message):
+    await show_my_bookings(message, message.from_user.id)
+
+
+# Запрос подтверждения отмены
+@router.callback_query(
+    lambda callback: callback.data.startswith("delete_booking_")
+)
+async def ask_delete_booking(callback: CallbackQuery):
+    booking_id = callback.data.replace("delete_booking_", "")
+
+    await callback.message.edit_reply_markup(
+        reply_markup=delete_confirm_keyboard(booking_id)
+    )
+
+    await callback.answer()
+
+
+# Подтверждение отмены
+@router.callback_query(
+    Booking.confirming_booking,
+    lambda callback: callback.data == "confirm_booking"
+)
+async def confirm_delete_booking(callback: CallbackQuery):
+    booking_id = callback.data.replace("confirm_delete_", "")
+
+    for booking_key, intervals in list(bookings.items()):
+        for booking in intervals:
+            if booking["id"] == booking_id:
+                if booking["user_id"] != callback.from_user.id:
+                    await callback.answer(
+                        "Это не твоя бронь!",
+                        show_alert=True
+                    )
+                    return
+
+                intervals.remove(booking)
+
+                if not intervals:
+                    del bookings[booking_key]
+
+                await callback.message.edit_text(
+                    "✅ Бронирование успешно отменено."
+                )
+
+                await callback.answer()
+                return
+
+    await callback.answer(
+        "Бронирование не найдено.",
+        show_alert=True
+    )
+
+
+# Возврат к списку бронирований
+@router.callback_query(
+    lambda callback: callback.data == "back_to_bookings"
+)
+async def back_to_bookings(callback: CallbackQuery):
+    await callback.message.delete()
+
+    await callback.answer()
+
+    await show_my_bookings(
+        callback.message,
+        callback.from_user.id
+    )
+
+
+# Отмена создания бронирования
+@router.callback_query(
+    Booking.confirming_booking,
+    lambda callback: callback.data == "cancel_booking"
+)
+async def cancel_booking_callback(
+    callback: CallbackQuery,
+    state: FSMContext
+):
+    await state.clear()
+
+    await callback.message.edit_reply_markup(
+        reply_markup=None
+    )
+
+    await callback.message.answer(
+        "❌ Создание бронирования отменено.",
+        reply_markup=main_keyboard
+    )
+
+    await callback.answer()
 
 
 

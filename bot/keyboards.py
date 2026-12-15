@@ -123,3 +123,39 @@ korpus_keyboard = ReplyKeyboardMarkup(
     ],
     resize_keyboard=True
 )
+
+
+
+def registration_dormitory_keyboard(dormitories):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=dormitory["name"],
+                    callback_data=f"reg_dorm_{dormitory['id']}"
+                )
+            ]
+            for dormitory in dormitories
+        ]
+    )
+
+
+def registration_floor_keyboard(floors):
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"Этаж {floor['number']}",
+                callback_data=f"reg_floor_{floor['id']}"
+            )
+        ]
+        for floor in floors
+    ]
+
+    rows.append([
+        InlineKeyboardButton(
+            text="⬅️ Назад",
+            callback_data="reg_back"
+        )
+    ])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)
