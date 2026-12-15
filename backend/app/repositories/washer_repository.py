@@ -42,3 +42,12 @@ class WasherRepository:
             .execution_options(populate_existing=True)
         )
         return self.db.scalars(stmt).one_or_none()
+
+    def lock_by_device_id(self, device_id: str) -> Washer | None:
+        stmt = (
+            select(Washer)
+            .where(Washer.device_id == device_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return self.db.scalars(stmt).one_or_none()

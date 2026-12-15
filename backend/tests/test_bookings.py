@@ -6,6 +6,7 @@ from httpx import Response
 
 from backend.app.models import Admin, Booking, Dormitory, DormitoryAdmin, Floor, User, Washer
 from backend.app.models.booking import BookingStatus
+from backend.app.models.washer import WasherOperatingStatus
 from backend.tests.support import ApiTestCase
 
 
@@ -25,7 +26,9 @@ class BookingTests(ApiTestCase):
             upstairs = Floor(number=2, dormitory=dorm)
             other_floor = Floor(number=1, dormitory=other_dorm)
             washers = [
-                Washer(name="North washer", floor=floor, is_running=True),
+                Washer(
+                    name="North washer", floor=floor, operating_status=WasherOperatingStatus.WASHING,
+                ),
                 Washer(name="Unavailable", floor=floor, is_available=False),
                 Washer(name="South washer", floor=other_floor),
                 Washer(name="Upstairs washer", floor=upstairs),

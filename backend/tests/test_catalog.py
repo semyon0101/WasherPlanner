@@ -1,10 +1,13 @@
-from datetime import UTC, datetime
+import os
+from datetime import UTC, datetime, timedelta
 from unittest import TestCase
+from unittest.mock import patch
 
+from backend.app.core.config import get_settings
 from backend.app.main import app
 from backend.app.models.dormitory import Dormitory
 from backend.app.models.floor import Floor
-from backend.app.models.washer import Washer
+from backend.app.models.washer import Washer, WasherOperatingStatus
 from backend.app.repositories.dormitory_repository import DormitoryRepository
 from backend.tests.support import ApiTestCase
 
@@ -52,7 +55,7 @@ class CatalogApiTests(ApiTestCase):
                         id=2,
                         floor_id=2,
                         name="Washer B",
-                        is_running=True,
+                        operating_status=WasherOperatingStatus.WASHING,
                         running_updated_at=datetime(2026, 12, 3, 10, tzinfo=UTC),
                     ),
                     Washer(id=1, floor_id=2, name="Washer A", description="Near the door"),
@@ -62,6 +65,10 @@ class CatalogApiTests(ApiTestCase):
         _, self.headers = self.login(1001)
 
     def test_catalog_lists_dormitories_floors_and_washers(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"WASHER_SENSOR_STALE_AFTER_SECONDS": "300"}))
+        get_settings.cache_clear()
+        clock = self.enterContext(patch("backend.app.services.sensor_service.datetime", wraps=datetime))
+        clock.now.return_value = datetime(2026, 12, 3, 10, 5, tzinfo=UTC)
         response = self.client.get("/api/v1/dormitories", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -87,9 +94,41 @@ class CatalogApiTests(ApiTestCase):
                 "name": "Washer B",
                 "description": None,
                 "is_available": True,
-                "is_running": True,
+                "operating_status": "washing",
                 "running_updated_at": "2026-12-03T10:00:00Z",
+                "sensor_data_stale": True,
             },
+        )
+
+    def test_washer_sensor_freshness_uses_configured_threshold(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"WASHER_SENSOR_STALE_AFTER_SECONDS": "120"}))
+        get_settings.cache_clear()
+        now = datetime.now(UTC)
+        clock = self.enterContext(patch("backend.app.services.sensor_service.datetime", wraps=datetime))
+        clock.now.return_value = now
+        with self.session_factory.begin() as db:
+            db.get(Washer, 2).running_updated_at = now - timedelta(seconds=30)
+            db.add(Washer(
+                id=3,
+                floor_id=2,
+                name="Washer C",
+                operating_status=WasherOperatingStatus.SPINNING,
+                running_updated_at=now - timedelta(seconds=120),
+            ))
+
+        for washer_id, status, stale in (
+            (1, "idle", True), (2, "washing", False), (3, "spinning", True),
+        ):
+            with self.subTest(washer_id=washer_id):
+                result = self.client.get(f"/api/v1/washers/{washer_id}", headers=self.headers)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["operating_status"], status)
+                self.assertIs(result.json()["sensor_data_stale"], stale)
+        floor = self.client.get("/api/v1/floors/2", headers=self.headers)
+        self.assertEqual(floor.status_code, 200, floor.text)
+        self.assertEqual(
+            [washer["sensor_data_stale"] for washer in floor.json()["washers"]],
+            [True, False, True],
         )
 
     def test_dormitory_repository_can_load_sorted_floors_on_request(self) -> None:
