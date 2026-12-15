@@ -1,0 +1,269 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Washing Machine Lab",
+    "version": "2.0.0"
+  },
+  "security": [
+    {},
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/api/v1/washers": {
+      "get": {
+        "operationId": "listWashers",
+        "responses": {
+          "200": {
+            "description": "Текущее состояние",
+            "headers": {
+              "X-Poll-Interval": {
+                "schema": {
+                  "type": "number"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Washer"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Ошибка",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ошибка",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/washers/{washer_id}": {
+      "get": {
+        "operationId": "getWasher",
+        "parameters": [
+          {
+            "name": "washer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Текущее состояние",
+            "headers": {
+              "X-Poll-Interval": {
+                "schema": {
+                  "type": "number"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Washer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Ошибка",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Ошибка",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Washer": {
+        "type": "object",
+        "required": [
+          "washer_id",
+          "status",
+          "stage",
+          "online",
+          "rpm",
+          "confidence",
+          "cycle_started_at",
+          "stage_started_at",
+          "last_update"
+        ],
+        "properties": {
+          "washer_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "status": {
+            "enum": [
+              "idle",
+              "working",
+              "completed",
+              "unknown"
+            ]
+          },
+          "stage": {
+            "enum": [
+              "idle",
+              "starting",
+              "washing",
+              "rinsing",
+              "spinning",
+              "completed",
+              "unknown"
+            ]
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "rpm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "confidence": {
+            "type": "null"
+          },
+          "cycle_started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "stage_started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_update": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "sensor_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "cycle_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_known_stage": {
+            "enum": [
+              "idle",
+              "starting",
+              "washing",
+              "rinsing",
+              "spinning",
+              "completed",
+              "unknown"
+            ]
+          },
+          "data_quality": {
+            "enum": [
+              "valid",
+              "waiting",
+              "offline",
+              "invalid",
+              "gap"
+            ]
+          },
+          "notification_due_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,30 @@
+﻿<!doctype html><meta charset="utf-8"><title>Beko @LABEL@ · FSM v2</title>
+<style>body{font:15px system-ui;margin:2em;color:#18323a}canvas{width:100%;height:520px;touch-action:none;border:1px solid #bbb}output{display:block;min-height:3em}td{padding:3px 12px}summary,button,tr{cursor:pointer}</style>
+<h1>Beko · уставка @LABEL@ об/мин</h1><p>Ретроспективный пакетный replay v2. Ось времени в секундах от начала записи. Потяните по графику для увеличения. Щелчок по строке журнала открывает событие.</p>
+<button id="reset">Весь цикл</button><canvas></canvas><output></output>
+<p>XYZ — отдельные измерения, включая экстремумы каждой секунды, шкалы центрированы по первому отсчёту. RMS — суммарный и по осям в логарифмической шкале. Спектр — сумма мощностей осей от −95 до −20 дБ g²/бин. Точки XYZ показаны синим, оранжевым и фиолетовым. На полосе RMS синий — сумма, оранжевый — X, фиолетовый — Y, зелёный — Z. RPM и физическое состояние — v1. Цветная полоса этапа и качество — ответ потокового сервиса. Красным выделены разрывы отсчётов. Серый этап означает unknown. Наведите указатель, чтобы прочитать названия и значения.</p>
+<details open><summary>События оператора и изменения ответа сервиса</summary><table></table></details>
+<script>
+const d=/*DATA*/,c=document.querySelector('canvas'),out=document.querySelector('output'),g=c.getContext('2d'),img=new Image();
+const colors={REST:'#178c81',ACTIVE:'#cb8325',SPIN:'#514096',idle:'#549199',starting:'#a99635',washing:'#176b91',rinsing:'#468cca',spinning:'#75579e',completed:'#238555'};
+let lo=0,hi=d.raw.at(-1)[0],drag=null;
+const tx=t=>95+(t-lo)/(hi-lo)*(c.clientWidth-110),tm=x=>lo+(x-95)/(c.clientWidth-110)*(hi-lo);
+function draw(){const w=c.clientWidth;c.width=w*devicePixelRatio;c.height=520*devicePixelRatio;g.scale(devicePixelRatio,devicePixelRatio);g.font='12px system-ui';
+for(const [i,s] of ['X, Y, Z (g)','RMS (g)','50 Гц','0 Гц','RPM (0–1100)','Физическое','Этап v2','Качество','Оператор'].entries()){g.fillStyle='#213944';g.fillText(s,3,[47,121,160,262,314,353,383,413,445][i]);}
+for(const [a,b] of d.gaps){if(b<lo||a>hi)continue;g.fillStyle='#f8cccc';g.fillRect(tx(a),0,Math.max(1,tx(b)-tx(a)),459);}
+const ink=['#316c9a','#b76828','#6753a8','#208767'];
+for(const p of d.raw){if(p[0]<lo||p[0]>hi)continue;for(let j=1;j<=3;j++){g.fillStyle=ink[j-1];g.fillRect(tx(p[0]),j*22-(p[j]-d.raw[0][j])*26,1,1);}}
+d.lines.forEach((p,i)=>{if(p[0]<lo||p[0]>hi||p[1]===null)return;const x=tx(p[0]);for(let j=1;j<=4;j++){g.fillStyle=ink[j-1];g.fillRect(x,141-(Math.log10(Math.max(.0005,p[j]))+3.3)*15,1,2);}
+if(img.naturalWidth)g.drawImage(img,i,0,1,img.height,x,151,Math.max(1,tx(p[0]+1)-x),110);
+if(p[5]!==null){g.fillStyle='#342d91';g.fillRect(x,320-p[5]*.046,2,2);}g.fillStyle=colors[p[9]]||'#ccc';g.fillRect(x,340,Math.max(1,tx(p[0]+1)-x),15);});
+d.history.forEach((r,i)=>{let a=Math.max(lo,r.t),b=Math.min(hi,d.history[i+1]?.t??hi);if(a>=b)return;g.fillStyle=colors[r.stage]||'#ccc';g.fillRect(tx(a),370,tx(b)-tx(a),15);g.fillStyle=r.data_quality==='valid'?'#478673':r.online?'#e7b565':'#ce6256';g.fillRect(tx(a),400,tx(b)-tx(a),15);});
+for(const e of d.events){if(e[0]>=lo&&e[0]<=hi){g.fillStyle='#352b43';g.fillRect(tx(e[0]),432,2,14);}}
+g.fillStyle='#18323a';for(let j=0;j<=8;j++){const t=lo+(hi-lo)*j/8;g.fillText(t.toFixed(1),Math.min(w-50,tx(t)),485);}}
+function zoom(a,b){lo=Math.max(d.raw[0][0],a);hi=Math.min(d.raw.at(-1)[0],Math.max(lo+1,b));draw();}
+c.onpointerdown=e=>{drag=tm(e.offsetX);c.setPointerCapture(e.pointerId)};
+c.onpointerup=e=>{const t=tm(e.offsetX);if(drag!==null&&Math.abs(t-drag)>1)zoom(Math.min(t,drag),Math.max(t,drag));drag=null};
+c.onpointermove=e=>{const t=tm(e.offsetX),r=d.history.findLast(s=>s.t<=t),p=d.lines.findLast(s=>s[0]<=t);out.textContent=t.toFixed(3)+' с · '+(r?.stage??'unknown')+' · '+(r?.data_quality??'waiting')+' · '+(r?.data_quality==='valid'?(p?.[9]+' · RMS '+p?.[1]+' g · RPM '+(p?.[5]??'—')):'—');};
+reset.onclick=()=>zoom(d.raw[0][0],d.raw.at(-1)[0]);img.onload=draw;img.src=d.spectrum;onresize=draw;draw();
+const list=[...d.events.map(e=>[e[0],e[1],e[2]]),...d.history.map(r=>[r.t,r.stage,r.data_quality+(r.notification_due_at?' · уведомление '+r.notification_due_at:'')])].sort((a,b)=>a[0]-b[0]);for(const e of list){const tr=document.querySelector('table').insertRow();for(const v of [e[0].toFixed(3),e[1],e[2]])tr.insertCell().textContent=v;tr.onclick=()=>zoom(e[0]-30,e[0]+30);}
+</script>
+
