@@ -2,6 +2,8 @@ import os
 from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 
+from sqlalchemy import text
+
 from backend.app.core.config import get_settings
 from backend.app.models import Admin, Dormitory, DormitoryAdmin, Floor, User, Washer
 from backend.tests.support import ApiTestCase
@@ -177,6 +179,36 @@ class CatalogManagementTests(ApiTestCase):
         self.assertIsNone(washer["running_updated_at"])
         self.assertTrue(washer["sensor_data_stale"])
         self.assertEqual(self.client.post(readings_url, headers=headers, json=data).status_code, 404)
+
+    def test_esp_accepts_and_persists_all_operating_statuses(self) -> None:
+        key = "test-esp-key-for-statuses"
+        self.enterContext(patch.dict(os.environ, {"ESP_API_KEY": key}))
+        get_settings.cache_clear()
+        washer_url = "/api/v1/washers/1"
+        bound = self.client.patch(
+            washer_url, headers=self.local_admin, json={"device_id": "aabbccddeeff"}
+        )
+        self.assertEqual(bound.status_code, 200, bound.text)
+        now = datetime.now(UTC)
+        statuses = (
+            "idle", "starting", "washing", "rinsing", "spinning", "completed", "working_unknown",
+        )
+        for seconds_ago, status in zip(range(len(statuses), 0, -1), statuses, strict=True):
+            with self.subTest(status=status):
+                result = self.client.post(
+                    "/api/v1/sensors/aabbccddeeff/readings",
+                    headers={"X-ESP-Api-Key": key},
+                    json={
+                        "operating_status": status,
+                        "measured_at": (now - timedelta(seconds=seconds_ago)).isoformat(),
+                    },
+                )
+                self.assertEqual(result.status_code, 204, result.text)
+                with self.session_factory() as db:
+                    stored = db.scalar(text("SELECT operating_status FROM washers WHERE id = 1"))
+                    self.assertEqual(stored, status)
+                washer = self.client.get(washer_url, headers=self.resident).json()
+                self.assertEqual(washer["operating_status"], status)
 
     def test_esp_readings_are_disabled_without_a_configured_key(self) -> None:
         self.enterContext(patch.dict(os.environ, {"ESP_API_KEY": ""}))
