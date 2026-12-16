@@ -161,6 +161,7 @@ def main():
             return cache[1]
     server = ThreadingHTTPServer((args.host,args.port),handler(snapshots,token,args.poll))
     client = recorder = None
+    publishers = []
     try:
         if args.replay:
             threading.Thread(target=playback,daemon=True).start()
@@ -170,6 +171,10 @@ def main():
                 recorder = Session(args.record,{'machine_map':mapping})
                 logging.info('field recording %s',recorder.path)
             client = mqtt_source(fleet,recorder)
+            from .backend import workers
+            for worker in workers(fleet, stop):
+                worker.start()
+                publishers.append(worker)
         logging.info('API listening on %s:%d',args.host,args.port)
         server.serve_forever()
     except KeyboardInterrupt:
@@ -182,6 +187,11 @@ def main():
             client.loop_stop()
         if recorder:
             recorder.close()
+        deadline = time.monotonic() + 4
+        for worker in publishers:
+            worker.join(max(0, deadline - time.monotonic()))
+            if worker.is_alive():
+                logging.warning('%s still finishing HTTP at shutdown', worker.name)
 
 
 if __name__ == '__main__':
