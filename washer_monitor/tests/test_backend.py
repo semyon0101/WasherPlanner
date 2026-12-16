@@ -35,7 +35,8 @@ class Receiver(BaseHTTPRequestHandler):
             code = 404
         elif (self.headers.get('Content-Type') != 'application/json'
               or set(body) != {'measured_at', 'operating_status'}
-              or body['operating_status'] not in ('idle', 'washing', 'spinning')
+              or body['operating_status'] not in ('idle', 'starting', 'washing', 'rinsing',
+                                                  'spinning', 'completed', 'working_unknown')
               or datetime.fromisoformat(body['measured_at']).tzinfo is None):
             code = 422
         else:
@@ -72,11 +73,39 @@ def row(t, stage='washing'):
 class Backend(unittest.TestCase):
     def test_mapping(self):
         for stage in ('unknown', 'starting', 'washing', 'rinsing', 'spinning', 'completed', 'idle'):
-            expected = dict(spinning='spinning', completed='idle', idle='idle').get(stage, 'washing')
+            expected = 'working_unknown' if stage == 'unknown' else stage
             self.assertEqual(operating_status(row(1, stage)), expected)
         for override in [dict(status='unknown'), dict(online=False), dict(last_update=None),
                          *[dict(data_quality=q) for q in ('waiting','invalid','gap','offline')]]:
             self.assertIsNone(operating_status(row(1) | override))
+
+    def test_all_status_changes_before_heartbeat(self):
+        stages = ('idle', 'starting', 'washing', 'unknown', 'rinsing', 'spinning', 'completed', 'idle')
+        with serve() as s:
+            sender = Sender(Endpoint(s.url, 'fixture', 1), MAC, 60)
+            for t, stage in enumerate(stages, 1):
+                reason = 'first/recovered' if t == 1 else 'change'
+                self.assertEqual(sender.tick(row(t, stage)), (reason, 204))
+            expected = ('idle', 'starting', 'washing', 'working_unknown', 'rinsing',
+                        'spinning', 'completed', 'idle')
+            self.assertEqual(s.requests, [
+                (f'/api/v1/sensors/{MAC}/readings', dict(measured_at=iso(t), operating_status=v))
+                for t, v in enumerate(expected, 1)])
+
+    def test_unreliable_snapshot_stops_heartbeat_until_recovery(self):
+        for override in (dict(status='unknown'), dict(online=False), dict(last_update=None),
+                         dict(data_quality='gap'), dict(data_quality='invalid'),
+                         dict(stage='idle'), dict(stage='completed'), dict(stage='unexpected')):
+            with self.subTest(override=override):
+                endpoint = Mock()
+                endpoint.post.return_value = 204
+                sender = Sender(endpoint, MAC, 60)
+                sender.tick(row(1, 'unknown'))
+                endpoint.post.reset_mock()
+                self.assertIsNone(sender.tick(row(61, 'unknown') | override))
+                endpoint.post.assert_not_called()
+                self.assertEqual(sender.tick(row(62, 'unknown')), ('first/recovered', 204))
+                endpoint.post.assert_called_once_with(MAC, 'working_unknown', iso(62))
 
     def test_wire_and_heartbeat(self):
         with serve() as s:

@@ -16,12 +16,12 @@ def operating_status(row):
         return None
     status, stage = row['status'], row['stage']
     if status == stage and status in ('idle', 'completed'):
-        return 'idle'
+        return status
     if status == 'working':
-        if stage == 'spinning':
-            return 'spinning'
-        if stage in ('unknown', 'starting', 'washing', 'rinsing'):
-            return 'washing'
+        if stage == 'unknown':
+            return 'working_unknown'
+        if stage in ('starting', 'washing', 'rinsing', 'spinning'):
+            return stage
     return None
 
 
