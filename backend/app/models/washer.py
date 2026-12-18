@@ -14,8 +14,12 @@ if TYPE_CHECKING:
 
 class WasherOperatingStatus(StrEnum):
     IDLE = "idle"
+    STARTING = "starting"
     WASHING = "washing"
+    RINSING = "rinsing"
     SPINNING = "spinning"
+    COMPLETED = "completed"
+    WORKING_UNKNOWN = "working_unknown"
 
 
 class Washer(Base):
