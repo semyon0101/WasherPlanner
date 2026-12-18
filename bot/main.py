@@ -13,6 +13,7 @@ from keyboards import main_keyboard
 
 from handlers.booking import router as booking_router
 from handlers.sensors import router as sensors_router
+from handlers.complaints import router as complaints_router
 from handlers.registration import (
     router as registration_router,
     start_registration
@@ -36,6 +37,7 @@ dp = Dispatcher(storage=MemoryStorage())
 dp.include_router(registration_router)
 dp.include_router(booking_router)
 dp.include_router(sensors_router)
+dp.include_router(complaints_router)
 
 
 # Команда /start
@@ -121,7 +123,8 @@ async def help_message(message: Message):
         "• Смотреть свободное время;\n"
         "• Бронировать стиральные машины;\n"
         "• Отменять свои бронирования;\n"
-        "• Получать напоминания."
+        "• Получать напоминания;\n"
+        "• Отправлять жалобы и следить за их статусом."
     )
 
 

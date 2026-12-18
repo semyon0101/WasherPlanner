@@ -109,6 +109,7 @@ main_keyboard = ReplyKeyboardMarkup(
         [KeyboardButton(text="📅 Мои бронирования")],
         [KeyboardButton(text="📡 Состояние стиральных машин")],
         [KeyboardButton(text="⚠️ Пожаловаться на машину")],
+        [KeyboardButton(text="📋 Мои жалобы")],
         [KeyboardButton(text="ℹ️ Помощь")]
     ],
     resize_keyboard=True

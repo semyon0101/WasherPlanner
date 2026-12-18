@@ -21,8 +21,8 @@ class Complaint(StatesGroup):
     choosing_floor = State()
     choosing_washer = State()
     entering_description = State()
-    sending_photo = State()
     confirming = State()
+    viewing_issues = State()
 
 
 class Registration(StatesGroup):
