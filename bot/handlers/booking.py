@@ -1,7 +1,8 @@
 
 import uuid
 import asyncio
-from datetime import datetime, date, timedelta
+import logging
+from datetime import UTC, datetime, date, timedelta
 from zoneinfo import ZoneInfo
 
 from aiogram import Router
@@ -27,68 +28,93 @@ from config import USE_BACKEND
 from services.laundry_service import laundry_service
 from services.booking_service import booking_service
 from services.user_service import user_service
-from services.session_service import get_access_token
+from services.auth_service import auth_service
+from services.session_service import get_access_token, save_session
 from services.api_client import APIError
 
 router = Router()
+logger = logging.getLogger(__name__)
 
 # Защита от повторного нажатия кнопки подтверждения
 processed_confirmations = set()
 
+def booking_error_message(error: APIError, *, creating=False):
+    if error.status_code == 401:
+        return "Сессия истекла. Нажми /start и попробуй снова."
+    if error.status_code == 403:
+        return "У тебя нет доступа к этому действию."
+    if error.status_code == 404:
+        return "Стиральная машина или бронирование не найдены."
+    if error.status_code == 409:
+        if creating:
+            return ("Не удалось создать бронь: время занято, машина недоступна "
+                    "или достигнут лимит будущих бронирований.")
+        return "Бронь уже отменена или завершена."
+    if error.status_code in (400, 422):
+        return "Сервер отклонил параметры бронирования. Проверь дату и время."
+    if creating:
+        return ("Не удалось подтвердить результат на сервере. "
+                "Проверь «Мои бронирования» перед повторной записью.")
+    return "Не удалось выполнить действие. Попробуй позже."
+
+
+async def booking_still_active(user_id, booking_id):
+    if not USE_BACKEND:
+        return any(
+            booking["id"] == booking_id
+            for intervals in bookings.values()
+            for booking in intervals
+        )
+
+    # Перед уведомлением проверяем актуальное состояние брони на сервере.
+    try:
+        token = get_access_token(user_id)
+        if token:
+            try:
+                booking = await booking_service.get_booking(booking_id, token)
+                return booking["status"] == "ACTIVE"
+            except APIError as error:
+                if error.status_code != 401:
+                    raise
+        session = await auth_service.login(user_id)
+        save_session(user_id, session)
+        booking = await booking_service.get_booking(
+            booking_id, session["access_token"]
+        )
+        return booking["status"] == "ACTIVE"
+    except APIError as error:
+        logger.warning("Не удалось проверить бронь %s: %s", booking_id, error)
+        return False
+
+
 async def send_booking_reminder(bot, user_id, booking_id, start_datetime):
-    # Напоминание должно прийти за 10 минут до начала
-    reminder_time = start_datetime - timedelta(minutes=10)
-
-    # Получаем текущее московское время
-    now = datetime.now(ZoneInfo("Europe/Moscow"))
-
-    # Вычисляем, сколько секунд осталось до напоминания
-    delay = (reminder_time - now).total_seconds()
-
-    # Если время ещё не наступило — ждём
+    reminder_time = start_datetime.astimezone(UTC) - timedelta(minutes=10)
+    delay = (reminder_time - datetime.now(UTC)).total_seconds()
     if delay > 0:
         await asyncio.sleep(delay)
-
-    # Проверяем, существует ли ещё это бронирование
-    for intervals in bookings.values():
-        for booking in intervals:
-            if booking["id"] == booking_id:
-
-                await bot.send_message(
-                    user_id,
-                    "⏰ Напоминание!\n\n"
-                    "Через 10 минут начнётся твоя стирка.\n"
-                    f"Время начала: {start_datetime.strftime('%H:%M')}"
-                )
-                return
+    if start_datetime.astimezone(UTC) <= datetime.now(UTC):
+        return
+    if await booking_still_active(user_id, booking_id):
+        await bot.send_message(
+            user_id,
+            "⏰ Напоминание!\n\n"
+            f"Скоро начнётся твоя стирка.\n"
+            f"Время начала: {start_datetime.strftime('%H:%M')}"
+        )
 
 
 async def send_booking_end_notification(bot, user_id, booking_id, end_datetime):
-    # Получаем текущее московское время
-    now = datetime.now(ZoneInfo("Europe/Moscow"))
-
-    # Вычисляем, сколько секунд осталось до окончания бронирования
-    delay = (end_datetime - now).total_seconds()
-
-    # Если время окончания ещё не наступило — ждём
+    delay = (end_datetime.astimezone(UTC) - datetime.now(UTC)).total_seconds()
     if delay > 0:
         await asyncio.sleep(delay)
-
-    # Проверяем, существует ли ещё это бронирование
-    for intervals in bookings.values():
-        for booking in intervals:
-            if booking["id"] == booking_id:
-
-                await bot.send_message(
-                    user_id,
-                    "🔔 Время бронирования подошло к концу!\n\n"
-                    "Запланированное время окончания стирки — "
-                    f"{end_datetime.strftime('%H:%M')}.\n"
-                    "Пожалуйста, забери бельё.\n\n"
-                    "Это уведомление основано на расписании, "
-                    "а не на показаниях датчика."
-                )
-                return
+    if await booking_still_active(user_id, booking_id):
+        await bot.send_message(
+            user_id,
+            "🔔 Время бронирования подошло к концу!\n\n"
+            f"Запланированное время окончания: {end_datetime.strftime('%H:%M')}.\n"
+            "Пожалуйста, забери бельё.\n\n"
+            "Уведомление основано на расписании, а не на показаниях датчика."
+        )
 
 
 def get_busy_intervals(building, floor, washer, selected_date):
@@ -558,8 +584,31 @@ async def choose_date(message: Message, state: FSMContext):
     )
 
 
-# Переключение месяцев календаря
+# Переключение месяцев календаря.
+@router.callback_query(
+    Booking.choosing_date,
+    lambda callback: callback.data and callback.data.startswith(("prev_", "next_"))
+)
+async def change_calendar_month(callback: CallbackQuery):
+    direction, year, month = callback.data.split("_")
+    index = int(year) * 12 + int(month) - 1
+    index += -1 if direction == "prev" else 1
+    year, month = divmod(index, 12)
+    if not 1 <= year <= 9999:
+        await callback.answer("Дата вне допустимого диапазона.")
+        return
+    await callback.message.edit_reply_markup(
+        reply_markup=create_calendar(year, month + 1)
+    )
+    await callback.answer()
 
+
+@router.callback_query(lambda callback: callback.data == "ignore")
+async def ignore_calendar_button(callback: CallbackQuery):
+    await callback.answer()
+
+
+# Выбор конкретного дня
 @router.callback_query(
     Booking.choosing_date,
     lambda callback: callback.data
@@ -592,54 +641,17 @@ async def choose_calendar_date(
         )
 
 
-# Выбор конкретного дня
 @router.callback_query(
-    lambda callback: callback.data and callback.data.startswith("day_")
+    lambda callback: callback.data and callback.data.startswith(("day_", "prev_", "next_"))
 )
-async def choose_calendar_date(callback: CallbackQuery, state: FSMContext):
-    _, year, month, day = callback.data.split("_")
-
-    selected_date = date(int(year), int(month), int(day))
-
-    if selected_date < date.today():
-        await callback.answer("Нельзя выбрать прошедшую дату.")
-        return
-
-    date_text = selected_date.strftime("%d.%m.%Y")
-
-    await state.update_data(date=date_text)
-
-    data = await state.get_data()
-
-    busy_intervals = get_busy_intervals(
-    data["building"],
-    data["floor"],
-    data["washer"],
-    date_text
-    )   
-
-    if busy_intervals:
-        intervals_text = "\n".join(busy_intervals)
-    else:
-        intervals_text = "Пока нет занятых интервалов."
-
-    await state.set_state(Booking.choosing_time)
-
-    await callback.message.answer(
-        f"📅 Выбрана дата: {date_text}\n\n"
-        f"Занятое время:\n{intervals_text}\n\n"
-        f"Теперь введи желаемый интервал стирки.\n"
-        f"Формат: ЧЧ:ММ-ЧЧ:ММ\n"
-        f"Например: 10:30-12:00"
-    )
-
-    await callback.answer()
+async def expired_calendar(callback: CallbackQuery):
+    await callback.answer("Календарь больше не активен.", show_alert=True)
 
 
 # Выбор времени бронирования
 @router.message(Booking.choosing_time)
 async def choose_time(message: Message, state: FSMContext):
-    time_text = message.text.strip()
+    time_text = (message.text or "").strip()
 
     try:
         start_text, end_text = time_text.split("-")
@@ -676,130 +688,113 @@ async def choose_time(message: Message, state: FSMContext):
         )
         return
 
-    # Переводим время начала и окончания в минуты
-    start_hours, start_minutes = map(int, start_time.split(":"))
-    end_hours, end_minutes = map(int, end_time.split(":"))
-    start_total = start_hours * 60 + start_minutes
-    end_total = end_hours * 60 + end_minutes
-
-    # Вычисляем дату окончания бронирования
-
     data = await state.get_data()
-
     booking_date = datetime.strptime(data["date"], "%d.%m.%Y").date()
+    timezone = ZoneInfo(data.get("timezone", "Europe/Moscow"))
 
-    # Проверяем, не пытаемся ли забронировать время в прошлом
-    now = datetime.now(ZoneInfo("Europe/Moscow"))
-
-    start_datetime = datetime.combine(
-        booking_date,
-        datetime.strptime(start_time, "%H:%M").time()
-    ).replace(tzinfo=ZoneInfo("Europe/Moscow"))
-
-    if start_datetime <= now:
-        await message.answer(
-            "❌ Нельзя забронировать время, которое уже прошло.\n"
-            "Выбери более позднее время."
-        )
-        return
-
-    if end_total < start_total:
-        end_date = booking_date + timedelta(days=1)
-        duration = 24 * 60 - start_total + end_total
-    else:
-        end_date = booking_date
-        duration = end_total - start_total
-
-    end_date = end_date.strftime("%d.%m.%Y")
-
-    # Вычисляем продолжительность бронирования
-    if duration <= 0:
-        await message.answer(
-            "Время окончания должно быть позже времени начала. Попробуй ещё раз."
-        )
-        return
-    if duration < 30:
-        await message.answer(
-            "Минимальная продолжительность бронирования — 30 минут."
-        )
-        return
-    if duration > 180:
-        await message.answer(
-            "Максимальная продолжительность бронирования — 3 часа."
-        )
-        return
-    
-    # Получаем данные о выбранной машине и дате
-    data = await state.get_data()
-
-    booking_date = datetime.strptime(
-        data["date"], "%d.%m.%Y"
-    ).date()
-
-    # Формируем полный интервал новой брони
     new_start = datetime.combine(
-        booking_date,
-        datetime.strptime(start_time, "%H:%M").time()
+        booking_date, datetime.strptime(start_time, "%H:%M").time(), timezone
     )
-
     new_end = datetime.combine(
-        booking_date,
-        datetime.strptime(end_time, "%H:%M").time()
+        booking_date, datetime.strptime(end_time, "%H:%M").time(), timezone
     )
-
-    # Если окончание раньше начала — переходим на следующие сутки
-    if new_end <= new_start:
+    if end_time < start_time:
         new_end += timedelta(days=1)
 
-    # Проверяем все бронирования этой стиральной машины,
-    # включая брони, начавшиеся в предыдущий день
-    for booking_key, intervals in bookings.items():
+    start_utc = new_start.astimezone(UTC)
+    end_utc = new_end.astimezone(UTC)
+    duration = (end_utc - start_utc).total_seconds() / 60
+    if start_utc <= datetime.now(UTC):
+        await message.answer("❌ Нельзя забронировать время в прошлом.")
+        return
+    if duration <= 0:
+        await message.answer("Время окончания должно быть позже начала.")
+        return
 
-        building, floor, washer, booked_date_text = booking_key
+    if USE_BACKEND:
+        access_token = get_access_token(message.from_user.id)
+        if not access_token:
+            await message.answer("Сессия завершена. Нажми /start.")
+            return
+        try:
+            # Получаем актуальные интервалы непосредственно перед подтверждением.
+            availability = await laundry_service.get_availability(
+                data["washer_id"], booking_date, access_token
+            )
+        except APIError as error:
+            await message.answer(booking_error_message(error))
+            return
+        minimum = availability["min_duration_minutes"]
+        maximum = availability["max_duration_minutes"]
+        if not minimum <= duration <= maximum:
+            await message.answer(f"Продолжительность должна быть от {minimum} до {maximum} мин.")
+            return
 
-        if (
-            building != data["building"]
-            or floor != data["floor"]
-            or washer != data["washer"]
+        latest = availability["latest_start"]
+        if not latest or start_utc > datetime.fromisoformat(latest) or not any(
+            datetime.fromisoformat(window["start_time"]) <= start_utc
+            and end_utc <= datetime.fromisoformat(window["end_time"])
+            for window in availability["windows"]
         ):
-            continue
+            await message.answer("❌ Это время недоступно. Выбери другой интервал или начни запись заново.")
+            return
+    else:
+        if not 30 <= duration <= 180:
+            await message.answer("Продолжительность должна быть от 30 до 180 мин.")
+            return
 
-        booked_date = datetime.strptime(
-            booked_date_text, "%d.%m.%Y"
-        ).date()
+    end_date = new_end.strftime("%d.%m.%Y")
+    if not USE_BACKEND:
+        new_start = new_start.replace(tzinfo=None)
+        new_end = new_end.replace(tzinfo=None)
+        # Проверяем все бронирования этой стиральной машины,
+        # включая брони, начавшиеся в предыдущий день
+        for booking_key, intervals in bookings.items():
 
-        for booking in intervals:
+            building, floor, washer, booked_date_text = booking_key
 
-            booked_start = datetime.combine(
-                booked_date,
-                datetime.strptime(
-                    booking["start_time"], "%H:%M"
-                ).time()
-            )
+            if (
+                building != data["building"]
+                or floor != data["floor"]
+                or washer != data["washer"]
+            ):
+                continue
 
-            booked_end = datetime.combine(
-                booked_date,
-                datetime.strptime(
-                    booking["end_time"], "%H:%M"
-                ).time()
-            )
+            booked_date = datetime.strptime(
+                booked_date_text, "%d.%m.%Y"
+            ).date()
 
-            # Учитываем переход существующей брони через полночь
-            if booked_end <= booked_start:
-                booked_end += timedelta(days=1)
+            for booking in intervals:
 
-            # Проверяем пересечение двух временных интервалов
-            if new_start < booked_end and new_end > booked_start:
-                await message.answer(
-                    "❌ Это время уже занято!\n\n"
-                    f"Занятый интервал: "
-                    f"{booking['start_time']}–{booking['end_time']}\n"
-                    f"Дата начала: {booked_date_text}\n\n"
-                    "Выбери другое время."
+                booked_start = datetime.combine(
+                    booked_date,
+                    datetime.strptime(
+                        booking["start_time"], "%H:%M"
+                    ).time()
                 )
-                return
-            
-    
+
+                booked_end = datetime.combine(
+                    booked_date,
+                    datetime.strptime(
+                        booking["end_time"], "%H:%M"
+                    ).time()
+                )
+
+                # Учитываем переход существующей брони через полночь
+                if booked_end <= booked_start:
+                    booked_end += timedelta(days=1)
+
+                # Проверяем пересечение двух временных интервалов
+                if new_start < booked_end and new_end > booked_start:
+                    await message.answer(
+                        "❌ Это время уже занято!\n\n"
+                        f"Занятый интервал: "
+                        f"{booking['start_time']}–{booking['end_time']}\n"
+                        f"Дата начала: {booked_date_text}\n\n"
+                        "Выбери другое время."
+                    )
+                    return
+
     # Сохраняем выбранный интервал и дату окончания
     await state.update_data(
         start_time=start_time,
@@ -813,7 +808,7 @@ async def choose_time(message: Message, state: FSMContext):
     # Переходим к подтверждению
     await state.set_state(Booking.confirming_booking)
 
-    await message.answer(
+    confirmation = await message.answer(
         f"Проверь свою бронь:\n\n"
         f"Корпус: {data['building']}\n"
         f"Этаж: {data['floor']}\n"
@@ -825,109 +820,163 @@ async def choose_time(message: Message, state: FSMContext):
         f"Подтверждаешь бронирование?",
         reply_markup=confirm_keyboard()
     )
+    await state.update_data(confirmation_message_id=confirmation.message_id)
 
 
 # Подтверждение бронирования
-@router.callback_query(lambda callback: callback.data == "confirm_booking")
+@router.callback_query(
+    Booking.confirming_booking,
+    lambda callback: callback.data == "confirm_booking"
+)
 async def confirm_booking(callback: CallbackQuery, state: FSMContext):
-
-    confirmation_key = (
-        callback.from_user.id,
-        callback.message.message_id
-    )
-
-    # Если это подтверждение уже обрабатывалось — останавливаемся
-    if confirmation_key in processed_confirmations:
-        await callback.answer("Эта бронь уже подтверждена.")
+    data = await state.get_data()
+    if data.get("confirmation_message_id") != callback.message.message_id:
+        await callback.answer("Эта кнопка больше не активна.", show_alert=True)
         return
 
-    # Запоминаем подтверждение до выполнения дальнейших действий
+    confirmation_key = (callback.from_user.id, callback.message.message_id)
+    if confirmation_key in processed_confirmations:
+        await callback.answer("Запрос уже обрабатывается.")
+        return
     processed_confirmations.add(confirmation_key)
 
-    data = await state.get_data()
+    try:
+        timezone = ZoneInfo(data.get("timezone", "Europe/Moscow"))
+        start_datetime = datetime.strptime(
+            f"{data['date']} {data['start_time']}", "%d.%m.%Y %H:%M"
+        ).replace(tzinfo=timezone)
+        end_datetime = datetime.strptime(
+            f"{data['end_date']} {data['end_time']}", "%d.%m.%Y %H:%M"
+        ).replace(tzinfo=timezone)
 
-    # Формируем ключ для словаря бронирований
-    booking_key = (
-        data["building"],
-        data["floor"],
-        data["washer"],
-        data["date"]
-    )
+        if USE_BACKEND:
+            access_token = get_access_token(callback.from_user.id)
+            if not access_token:
+                await callback.answer("Сессия завершена. Нажми /start.", show_alert=True)
+                return
+            try:
+                result = await booking_service.create_booking(
+                    data["washer_id"], start_datetime, end_datetime, access_token
+                )
+            except APIError as error:
+                # После неопределённого результата нельзя повторять POST вслепую.
+                await state.clear()
+                await callback.message.edit_reply_markup(reply_markup=None)
+                await callback.message.answer(
+                    booking_error_message(error, creating=True), reply_markup=main_keyboard
+                )
+                await callback.answer()
+                return
+            booking_id = result["id"]
+            start_datetime = datetime.fromisoformat(result["start_time"]).astimezone(timezone)
+            end_datetime = datetime.fromisoformat(result["end_time"]).astimezone(timezone)
+        else:
+            booking_key = (data["building"], data["floor"], data["washer"], data["date"])
+            booking_id = uuid.uuid4().hex[:8]
+            bookings.setdefault(booking_key, []).append({
+                "id": booking_id,
+                "start_time": data["start_time"],
+                "end_time": data["end_time"],
+                "end_date": data["end_date"],
+                "user_id": callback.from_user.id
+            })
 
-    bookings.setdefault(booking_key, []).append({
-    "id": uuid.uuid4().hex[:8],
-    "start_time": data["start_time"],
-    "end_time": data["end_time"],
-    "end_date": data["end_date"],
-    "user_id": callback.from_user.id
-    })
-
-    # Формируем дату и время начала бронирования
-    start_datetime = datetime.strptime(
-        f"{data['date']} {data['start_time']}",
-        "%d.%m.%Y %H:%M"
-    ).replace(tzinfo=ZoneInfo("Europe/Moscow"))
-
-    # Запускаем напоминание за 10 минут
-    asyncio.create_task(
-        send_booking_reminder(
-            callback.bot,
-            callback.from_user.id,
-            bookings[booking_key][-1]["id"],
-            start_datetime
+        # Состояние сбрасываем сразу после успешной записи.
+        await state.clear()
+        asyncio.create_task(send_booking_reminder(
+            callback.bot, callback.from_user.id, booking_id, start_datetime
+        ))
+        asyncio.create_task(send_booking_end_notification(
+            callback.bot, callback.from_user.id, booking_id, end_datetime
+        ))
+        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.message.answer(
+            "✅ Бронирование успешно создано!\n\n"
+            f"Корпус: {data['building']}\n"
+            f"Этаж: {data['floor']}\n"
+            f"Машина: {data['washer']}\n"
+            f"Начало: {start_datetime.strftime('%d.%m.%Y %H:%M')}\n"
+            f"Окончание: {end_datetime.strftime('%d.%m.%Y %H:%M')}",
+            reply_markup=main_keyboard
         )
-    )
+        await callback.answer()
+    finally:
+        processed_confirmations.discard(confirmation_key)
 
-    # Формируем дату и время окончания бронирования
-    end_datetime = datetime.strptime(
-        f"{data['end_date']} {data['end_time']}",
-        "%d.%m.%Y %H:%M"
-    ).replace(tzinfo=ZoneInfo("Europe/Moscow"))
 
-    # Запускаем уведомление о запланированном окончании
-    asyncio.create_task(
-        send_booking_end_notification(
-            callback.bot,
-            callback.from_user.id,
-            bookings[booking_key][-1]["id"],
-            end_datetime
-        )
-    )
-
-    await callback.message.answer(
-        "✅ Бронирование успешно создано!\n\n"
-        f"Корпус: {data['building']}\n"
-        f"Этаж: {data['floor']}\n"
-        f"Машина: {data['washer']}\n"
-        f"Дата: {data['date']}\n"
-        f"Время: {data['start_time']}–{data['end_time']}",
-        reply_markup=main_keyboard
-    )
-
-    await state.clear()
-    await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.answer()
+@router.callback_query(lambda callback: callback.data == "confirm_booking")
+async def expired_confirmation(callback: CallbackQuery):
+    await callback.answer("Эта кнопка больше не активна.", show_alert=True)
 
 
 # Отображение бронирований пользователя
 async def show_my_bookings(message: Message, user_id: int):
     found_bookings = []
+    if USE_BACKEND:
+        token = get_access_token(user_id)
+        if not token:
+            await message.answer("Сессия завершена. Нажми /start.")
+            return
+        washers, floors, dormitories = {}, {}, {}
+        try:
+            page = 1
+            while True:
+                result = await booking_service.get_my_bookings(token, page=page, page_size=100)
+                for booking in result["items"]:
+                    washer_id = booking["washer_id"]
+                    if washer_id not in washers:
+                        washers[washer_id] = await laundry_service.get_washer(washer_id, token)
+                    washer = washers[washer_id]
+                    floor_id = washer["floor_id"]
+                    if floor_id not in floors:
+                        floors[floor_id] = await laundry_service.get_floor(floor_id, token)
+                    floor = floors[floor_id]
+                    dorm_id = floor["dormitory_id"]
+                    if dorm_id not in dormitories:
+                        dormitories[dorm_id] = await laundry_service.get_dormitory(dorm_id, token)
+                    dorm = dormitories[dorm_id]
+                    timezone = ZoneInfo(dorm["timezone"])
+                    start = datetime.fromisoformat(booking["start_time"]).astimezone(timezone)
+                    end = datetime.fromisoformat(booking["end_time"]).astimezone(timezone)
+                    cancelled = booking["status"] == "CANCELLED"
+                    completed = booking["is_completed"] or end.astimezone(UTC) <= datetime.now(UTC)
+                    status = "Отменено" if cancelled else "Завершено" if completed else "Активно"
+                    found_bookings.append({
+                        "id": booking["id"],
+                        "can_cancel": not cancelled and not completed,
+                        "text": (
+                            f"🏢 {dorm['name']}\n"
+                            f"Этаж: {floor['number']}\n"
+                            f"Машина: {washer['name']}\n"
+                            f"Начало: {start.strftime('%d.%m.%Y %H:%M')}\n"
+                            f"Окончание: {end.strftime('%d.%m.%Y %H:%M')}\n"
+                            f"Статус: {status}"
+                        )
+                    })
+                if page >= result["total_pages"]:
+                    break
+                page += 1
+        except APIError as error:
+            await message.answer(booking_error_message(error))
+            return
+    else:
 
-    for booking_key, intervals in bookings.items():
-        building, floor, washer, booking_date = booking_key
+        for booking_key, intervals in bookings.items():
+            building, floor, washer, booking_date = booking_key
 
-        for booking in intervals:
-            if booking["user_id"] == user_id:
-                found_bookings.append({
-                    "id": booking["id"],
-                    "text": (
-                        f"🏢 {building}\n"
-                        f"Этаж: {floor}\n"
-                        f"Машина: {washer}\n"
-                        f"Дата: {booking_date}\n"
-                        f"Время: {booking['start_time']}–{booking['end_time']}"
-                    )
-                })
+            for booking in intervals:
+                if booking["user_id"] == user_id:
+                    found_bookings.append({
+                        "id": booking["id"],
+                        "text": (
+                            f"🏢 {building}\n"
+                            f"Этаж: {floor}\n"
+                            f"Машина: {washer}\n"
+                            f"Дата: {booking_date}\n"
+                            f"Время: {booking['start_time']}–{booking['end_time']}"
+                        )
+                    })
+
 
     if not found_bookings:
         await message.answer("📭 У тебя пока нет бронирований.")
@@ -947,7 +996,7 @@ async def show_my_bookings(message: Message, user_id: int):
 
         await message.answer(
             f"📅 Бронирование №{number}\n\n{booking['text']}",
-            reply_markup=keyboard
+            reply_markup=keyboard if booking.get("can_cancel", True) else None
         )
 
 
@@ -973,11 +1022,27 @@ async def ask_delete_booking(callback: CallbackQuery):
 
 # Подтверждение отмены
 @router.callback_query(
-    Booking.confirming_booking,
-    lambda callback: callback.data == "confirm_booking"
+    lambda callback: callback.data and callback.data.startswith("confirm_delete_")
 )
 async def confirm_delete_booking(callback: CallbackQuery):
-    booking_id = callback.data.replace("confirm_delete_", "")
+    booking_id = callback.data.removeprefix("confirm_delete_")
+
+    if USE_BACKEND:
+        token = get_access_token(callback.from_user.id)
+        if not token:
+            await callback.answer("Сессия завершена. Нажми /start.", show_alert=True)
+            return
+        if not booking_id.isdigit() or not 1 <= int(booking_id) <= 2**31 - 1:
+            await callback.answer("Неверный номер бронирования.", show_alert=True)
+            return
+        try:
+            await booking_service.cancel_booking(int(booking_id), token)
+        except APIError as error:
+            await callback.answer(booking_error_message(error), show_alert=True)
+            return
+        await callback.message.edit_text("✅ Бронирование успешно отменено.")
+        await callback.answer()
+        return
 
     for booking_key, intervals in list(bookings.items()):
         for booking in intervals:
@@ -1031,6 +1096,10 @@ async def cancel_booking_callback(
     callback: CallbackQuery,
     state: FSMContext
 ):
+    data = await state.get_data()
+    if data.get("confirmation_message_id") != callback.message.message_id:
+        await callback.answer("Эта кнопка больше не активна.", show_alert=True)
+        return
     await state.clear()
 
     await callback.message.edit_reply_markup(
